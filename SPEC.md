@@ -56,9 +56,10 @@ The owner is a student or early-career earner in India with **one Canara Bank ac
 
 | Topic | Decision |
 |---|---|
-| Bank | **Canara Bank**, alert emails for all amounts (to verify, see 12.4 step 8) `[Owner Decision]` |
+| Bank | **Canara Bank**, alert emails for all amounts (to verify, see 12.3 step 8) `[Owner Decision]` |
 | Alert sender | Always `canarabank@canarabank.com` `[Owner Decision]` |
 | Email intake | **Forwarding only.** The app never accesses the owner's Gmail `[Owner Decision]` |
+| Inbound route | **No domain, free only** (17 Dec 2026): the dedicated alerts-only Gmail fallback is the primary route, relayed by a Google Apps Script in that mailbox (see 4.1 step 4) `[Owner Decision]` |
 | Statement format | **PDF only** (likely password-protected) `[Owner Decision]` |
 | Hosting | Free cloud (Vercel + Neon Postgres) with app-level encryption `[Owner Decision]` |
 | History | Start from an owner-chosen **tracking start date**. No backfill `[Owner Decision]` |
@@ -143,8 +144,8 @@ All inbound and statement handling MUST sit behind interfaces (`EmailSource`, `S
 ### 4.1 Intake: Forwarding Only `[Owner Decision]`
 1. The owner creates a **Gmail filter**: `from:canarabank@canarabank.com` → *Forward to* the app's inbound address. Gmail requires the forwarding address to be verified first.
 2. **Inbound address:** a long random local part (at least 32 characters, for example `a7f3…@alerts.<owner-domain>`), generated on first run and shown in Settings.
-3. **Primary route** `[Proposed Default]`: Cloudflare Email Routing delivers the message to an **Email Worker**, which POSTs `{raw MIME, envelope, received_at}` to `/api/ingest/email` with an **HMAC signature** header. **This needs a domain the owner owns** (a small yearly cost) added to Cloudflare. Raise this at setup time.
-4. **Fallback route** if no domain is available: a **dedicated Gmail account used only for bank alerts** (nothing else ever goes there). The app reads only that mailbox through the Gmail API. This keeps the owner's personal inbox private. Implement behind `EmailSource`.
+3. **Primary route** `[Proposed Default]`: Cloudflare Email Routing delivers the message to an **Email Worker**, which POSTs `{raw MIME, envelope, received_at}` to `/api/ingest/email` with an **HMAC signature** header. **This needs a domain the owner owns** (a small yearly cost) whose **DNS is managed by Cloudflare** (Email Routing only works on Cloudflare nameservers). Raise this at setup time. *Not used for now: the owner chose the free mailbox route.*
+4. **Fallback route** if no domain is available (**chosen by the owner**): a **dedicated Gmail account used only for bank alerts** (nothing else ever goes there). A Google Apps Script running inside that mailbox posts each new alert's raw MIME to `/api/ingest/email` with the same HMAC signature as the Worker route, so the app itself holds no Gmail credentials. This keeps the owner's personal inbox private. Implemented behind `EmailSource` (`integrations/apps-script/Code.gs`).
 5. **Gmail verification mail:** the webhook MUST detect Google's forwarding-confirmation email (sender `forwarding-noreply@google.com`), extract the confirmation code and link, and show them in Settings → Ingestion so the owner can complete setup. This message is not stored.
 6. **Forwarding health:** the app cannot see forwarding failures directly. If no alert is received for N days (default 3), show an attention item. The monthly statement audit is the backstop.
 7. **No backfill:** emails from before forwarding started are never read. Missed days are filled from the statement audit.
@@ -495,7 +496,7 @@ Node 20+, pnpm, a Neon account, a Vercel account, a Google Cloud project (OAuth 
 1. Clone, `pnpm install`, `pnpm db:migrate`, `pnpm db:seed` (categories, Cash Wallet, Canara templates T1 and T2).
 2. Configure Google OAuth for sign-in only.
 3. Deploy to Vercel. Create the weekly retention cron.
-4. Set up the inbound route (Cloudflare Email Routing + Worker with the HMAC secret), or the dedicated mailbox fallback.
+4. Set up the inbound route: the dedicated alerts-only Gmail with the Apps Script relay (current choice), or Cloudflare Email Routing + Worker with the HMAC secret (needs a domain whose DNS is on Cloudflare).
 5. First login: set the **tracking start date** and starting cash, then set the PIN.
 6. In Gmail: add the forwarding address, enter the confirmation code shown in Settings, then create the filter `from:canarabank@canarabank.com` → forward.
 7. Paste the three sample emails into the **test console** to confirm parsing (Appendix A).

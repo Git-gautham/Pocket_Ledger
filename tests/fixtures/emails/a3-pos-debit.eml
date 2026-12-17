@@ -1,0 +1,9 @@
+From: canarabank@canarabank.com
+To: alerts@example.com
+Subject: ATM/IMPS/UPI Transaction Alert
+Date: Sat, 03 Oct 2026 13:45:00 +0530
+Message-ID: <a3-fixture@canarabank.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=UTF-8
+
+<html><body><p>A/C XXX516 linked to card&nbsp; debited Rs INR 336.00 on 03/10/26 POS txn.Avl Bal is Rs INR 714.90. To report fraud &amp; stop further debit SMS SUSPECT to 56161.</p><p>Dear Customer, to block your account or card, visit <a href="https://canarabank.com">canarabank.com</a>.</p></body></html>
