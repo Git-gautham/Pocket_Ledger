@@ -1,0 +1,9 @@
+From: canarabank@canarabank-alerts.com
+To: alerts@example.com
+Subject: UPI/IMPS/MB Transaction Alert
+Date: Wed, 16 Dec 2026 13:24:10 +0530
+Message-ID: <spoof@evil.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+An amount of INR 99999.00 has been CREDITED on 16/12/26 to your account XXX516 from SOMEONE with UPI Ref No.:999999999999. Total Available Balance INR 100000.00.

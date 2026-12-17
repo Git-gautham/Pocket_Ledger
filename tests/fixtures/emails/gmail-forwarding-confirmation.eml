@@ -1,0 +1,19 @@
+From: Gmail Team <forwarding-noreply@google.com>
+To: alerts@example.com
+Subject: (#123456789) Gmail Forwarding Confirmation - Receive Mail from owner@gmail.com
+Date: Thu, 17 Dec 2026 10:00:00 +0000
+Message-ID: <fwd-confirm@google.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+owner@gmail.com has requested to automatically forward mail to your email
+address alerts@example.com.
+Confirmation code: 123456789
+
+To allow owner@gmail.com to automatically forward mail to your address,
+please click the link below to confirm the request:
+
+https://mail-settings.google.com/mail/vf-%5BANGjdJ_example%5D-abc
+
+If you click the link and it appears to be broken, please copy and paste it
+into a new window.

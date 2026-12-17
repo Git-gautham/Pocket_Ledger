@@ -1,0 +1,80 @@
+# PocketLedger
+
+Personal finance tracker for one Canara Bank account. Bank alert emails become categorized
+transactions automatically; cash, claims and the monthly statement audit follow in later milestones.
+
+The full specification is in [SPEC.md](SPEC.md).
+
+## Status
+
+| Milestone | Scope | State |
+|---|---|---|
+| M0 | Scaffold, Google sign-in + PIN lock, schema, design system, PWA shell, theme | Done |
+| M1 | Email logging: signed intake, Canara templates T1/T2, test console, Needs attention, feed + detail, categories, rules engine, tracking start date | Done |
+| M2 | Cash wallet, "+ Cash" with offline sync, weekly cash count | Next (ATM → Cash Wallet transfers already work) |
+| M3–M6 | Dashboard charts, claims, statement audit, hardening | Planned |
+
+## Stack
+
+Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Drizzle ORM · PostgreSQL (Neon) · Auth.js v5 (Google) · Vitest.
+Local development and tests run on embedded Postgres ([PGlite](https://pglite.dev)), so no database server is needed.
+
+## How alerts reach the app (free route, no domain)
+
+```
+Canara alert ─► your Gmail ─(filter: forward)─► alerts-only Gmail ─(Apps Script, every minute)─► POST /api/ingest/email (HMAC)
+```
+
+- Your personal inbox is never read by the app. Only a script running **inside the separate alerts-only Gmail** sees mail, and it only relays messages from `canarabank@canarabank.com` and Gmail's forwarding-confirmation sender.
+- The webhook checks the HMAC signature, a 5-minute timestamp window, the sender, and the DKIM result, and is idempotent by Message-ID and UPI reference.
+- Code: [integrations/apps-script/Code.gs](integrations/apps-script/Code.gs). Alternative route for later (needs a domain on Cloudflare DNS): [integrations/cloudflare-worker](integrations/cloudflare-worker).
+
+## Local development
+
+```bash
+corepack enable          # or prefix commands with "corepack pnpm"
+pnpm install
+cp .env.example .env     # DATABASE_URL=pglite:./.pglite works out of the box
+pnpm keys                # prints AUTH_SECRET, APP_ENCRYPTION_KEY, INGEST_HMAC_SECRET, CRON_SECRET; paste into .env
+pnpm db:migrate
+pnpm db:seed             # categories, Canara Bank + Cash Wallet accounts, templates T1/T2
+pnpm dev
+```
+
+Send a sample alert to the running app (signed like the real relay):
+
+```bash
+pnpm tsx scripts/send-fixture.ts tests/fixtures/emails/a1-upi-debit.eml http://localhost:3000
+```
+
+Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, ingestion end to end on PGlite, webhook signatures).
+
+## Deploying (all free tiers)
+
+1. **Neon**: create a project, copy the pooled connection string into `DATABASE_URL`. Run `pnpm db:migrate` and `pnpm db:seed` against it.
+2. **Google OAuth**: Google Cloud console → APIs & Services → Credentials → OAuth client (Web). Redirect URI `https://<app>/api/auth/callback/google`. Scopes: only `openid email profile`. Put the ID and secret in `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`.
+3. **Vercel**: import the repo, set every variable from `.env.example`, deploy. `vercel.json` schedules the weekly retention purge.
+4. **Alerts Gmail**: create a new Gmail account used only for bank alerts. In it, open script.google.com, paste `Code.gs`, set the script properties `WEBHOOK_URL` and `HMAC_SECRET`, and run `setup()` once.
+5. **Your Gmail**: Settings → Forwarding → add the alerts Gmail. The confirmation code shows up in PocketLedger under Settings → Ingestion within a minute. Then create the filter `from:canarabank@canarabank.com` → Forward to the alerts Gmail.
+6. **First sign-in**: set the PIN, then in Settings set the tracking start date (default 1 Jan 2027), starting cash (default ₹0) and your account's last 3 digits.
+7. Make a ₹1–₹10 UPI payment and check it appears (spec 12.3 step 8). Install the PWA from the browser menu.
+
+## Project layout
+
+```
+src/app/(app)/        signed-in screens and server actions
+src/app/api/          ingest webhook, retention cron, Auth.js
+src/db/               Drizzle schema, client (Neon or PGlite), seed
+src/lib/ingest/       MIME parsing, normalization, templates, parser, ingestion service, EmailSource
+src/lib/rules/        deterministic rules engine (specificity → priority → age)
+integrations/         mail relays (Apps Script, Cloudflare Worker)
+tests/                Vitest suites and email fixtures
+drizzle/              SQL migrations (forward-only)
+```
+
+## Security notes
+
+- Google sign-in with an email allow-list (`AUTH_ALLOWED_EMAILS`); 30-day rolling session in an HTTP-only cookie.
+- The PIN is a device-side lock: PBKDF2-SHA256 (310k iterations) via WebCrypto, stored only in the browser. Five wrong tries wipe it and force a fresh Google sign-in.
+- Cleaned email copies are AES-256-GCM encrypted with `APP_ENCRYPTION_KEY`. Amounts, dates and payee names are stored readable so totals and rules work.
+- Logs from the webhook carry only the outcome, never amounts, payees or bodies.

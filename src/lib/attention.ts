@@ -1,0 +1,96 @@
+import "server-only";
+import { and, count, eq, isNull, or, sql } from "drizzle-orm";
+import type { DB } from "@/db";
+import { categories, ingestionState, rules, sourceEmails, transactions, type User } from "@/db/schema";
+import { SYSTEM } from "@/db/seed";
+import { normalizeCounterparty } from "@/lib/ingest/text";
+
+export type AttentionItem = { key: string; title: string; detail: string; count: number; href: string; tone: "warn" | "danger" | "neutral" };
+
+export type RuleSuggestion = { counterparty: string; categoryId: string; categoryName: string; times: number };
+
+/** FR-RUL-9: the same payee categorized by hand twice with the same category, and no rule covers it yet. */
+export async function ruleSuggestions(db: DB, userId: string): Promise<RuleSuggestion[]> {
+  const rows = await db
+    .select({ raw: transactions.counterpartyRaw, categoryId: transactions.categoryId, name: categories.name, n: count() })
+    .from(transactions)
+    .innerJoin(categories, eq(categories.id, transactions.categoryId))
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.categorySource, "manual"),
+        isNull(transactions.deletedAt),
+        sql`${transactions.counterpartyRaw} is not null`,
+      ),
+    )
+    .groupBy(transactions.counterpartyRaw, transactions.categoryId, categories.name)
+    .having(sql`count(*) >= 2`);
+  if (rows.length === 0) return [];
+  const existing = await db.select({ conditions: rules.conditions }).from(rules).where(eq(rules.userId, userId));
+  const covered = new Set(
+    existing.flatMap((r) => r.conditions.filter((c) => c.field === "name").map((c) => normalizeCounterparty(String(c.value)))),
+  );
+  return rows
+    .filter((r) => r.raw && !covered.has(normalizeCounterparty(r.raw)))
+    .map((r) => ({ counterparty: r.raw!, categoryId: r.categoryId!, categoryName: r.name, times: Number(r.n) }));
+}
+
+export async function attentionItems(db: DB, user: User): Promise<AttentionItem[]> {
+  const userId = user.id;
+  const items: AttentionItem[] = [];
+
+  const [failed] = await db
+    .select({ n: count() })
+    .from(sourceEmails)
+    .where(and(eq(sourceEmails.userId, userId), eq(sourceEmails.parseStatus, "failed"), isNull(sourceEmails.resolvedAt)));
+  if (failed.n > 0)
+    items.push({ key: "failed", title: "Emails we couldn't read", detail: "Check the wording, fix a template, then re-parse.", count: failed.n, href: "/attention#emails", tone: "danger" });
+
+  const [uncat] = await db.select({ id: categories.id }).from(categories).where(and(eq(categories.userId, userId), eq(categories.name, SYSTEM.UNCATEGORIZED)));
+  if (uncat) {
+    const [u] = await db
+      .select({ n: count() })
+      .from(transactions)
+      .where(and(eq(transactions.userId, userId), eq(transactions.categoryId, uncat.id), isNull(transactions.deletedAt), sql`${transactions.status} <> 'void'`));
+    if (u.n > 0)
+      items.push({ key: "uncategorized", title: "Uncategorized", detail: "New payees land here until you pick a category.", count: u.n, href: `/transactions?category=${uncat.id}`, tone: "warn" });
+  }
+
+  const [rev] = await db
+    .select({ n: count() })
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        isNull(transactions.deletedAt),
+        or(eq(transactions.possibleDuplicate, true), eq(transactions.status, "needs_review")),
+      ),
+    );
+  if (rev.n > 0)
+    items.push({ key: "review", title: "Possible duplicates or unverified senders", detail: "Confirm these are real.", count: rev.n, href: "/transactions?status=review", tone: "warn" });
+
+  const sugg = await ruleSuggestions(db, userId);
+  if (sugg.length > 0)
+    items.push({ key: "suggest", title: "Rule suggestions", detail: "You categorized these payees the same way twice.", count: sugg.length, href: "/attention#suggestions", tone: "neutral" });
+
+  const [ing] = await db.select().from(ingestionState).where(eq(ingestionState.userId, userId));
+  const noAlertDays = user.settings.noAlertDays ?? 3;
+  const last = ing?.lastReceivedAt;
+  const today = new Date().toISOString().slice(0, 10);
+  if (today >= user.trackingStartDate) {
+    if (!last) {
+      items.push({ key: "no-alerts", title: "No bank alerts received yet", detail: "Finish forwarding setup in Settings → Ingestion.", count: 1, href: "/settings#ingestion", tone: "warn" });
+    } else if (Date.now() - last.getTime() > noAlertDays * 86_400_000) {
+      const days = Math.floor((Date.now() - last.getTime()) / 86_400_000);
+      items.push({ key: "no-alerts", title: `No alerts for ${days} days`, detail: "Forwarding may have stopped. Check your Gmail filter.", count: days, href: "/settings#ingestion", tone: "warn" });
+    }
+  }
+  if (ing?.gmailConfirmationCode && ing.gmailConfirmationAt && Date.now() - ing.gmailConfirmationAt.getTime() < 7 * 86_400_000) {
+    items.push({ key: "gmail-code", title: "Gmail forwarding code received", detail: `Code ${ing.gmailConfirmationCode}. Enter it in Gmail to finish setup.`, count: 1, href: "/settings#ingestion", tone: "neutral" });
+  }
+  return items;
+}
+
+export function attentionTotal(items: AttentionItem[]) {
+  return items.filter((i) => i.key !== "gmail-code").reduce((s, i) => s + (i.key === "no-alerts" ? 1 : i.count), 0);
+}

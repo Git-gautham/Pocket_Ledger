@@ -1,0 +1,14 @@
+From: canarabank@canarabank.com
+To: alerts@example.com
+Subject: UPI/IMPS/MB Transaction Alert
+Date: Wed, 16 Dec 2026 13:24:10 +0530
+Message-ID: <a1-fixture@canarabank.com>
+Authentication-Results: mx.google.com; dkim=pass header.i=@canarabank.com header.s=sel header.b=abc; spf=pass smtp.mailfrom=canarabank.com; dmarc=pass header.from=canarabank.com
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+Dear Customer,
+
+An amount of INR 165.00 has been DEBITED on 16/12/26 from your account XXX516 to V N SAHAD with UPI Ref No.:132351520100. Total Available Balance INR 753.30. To report fraud & stop further debit transaction, Call : 18001030.
+
+If your account is compromised, please block your account immediately by visiting https://canarabank.com/block or calling the toll free number.
