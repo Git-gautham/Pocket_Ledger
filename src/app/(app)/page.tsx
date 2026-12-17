@@ -65,7 +65,7 @@ export default async function Home() {
             {items.map((i) => (
               <li key={i.key}>
                 <Link href={i.href} className="flex items-center gap-3 py-2.5 hover:opacity-80">
-                  <Badge tone={i.tone === "neutral" ? "accent" : i.tone}>{i.key === "no-alerts" || i.key === "gmail-code" ? "!" : i.count}</Badge>
+                  <Badge tone={i.tone === "neutral" ? "accent" : i.tone}>{i.key === "no-alerts" || i.key === "gmail-code" || i.key === "cash-count" ? "!" : i.count}</Badge>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium">{i.title}</p>
                     <p className="truncate text-xs text-muted">{i.detail}</p>

@@ -6,6 +6,8 @@ import { requireUser } from "@/lib/session";
 import { auditLog, accounts, rules, sourceEmails, transactions } from "@/db/schema";
 import { listCategories } from "@/lib/queries";
 import { decrypt } from "@/lib/crypto";
+import { istDateTimeLocal, txnTitle } from "@/lib/format";
+import { formatPaise } from "@/lib/money";
 import { formatDate, formatTimeIst } from "@/lib/dates";
 import { Amount, Badge, Button, Card, CardTitle, Field, Input, Select } from "@/components/ui";
 import { confirmTransaction, deleteTransaction, restoreTransaction, ruleFromTransaction, updateTransaction } from "../../actions";
@@ -32,7 +34,8 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
   } catch {
     cleaned = "(stored copy could not be decrypted: check APP_ENCRYPTION_KEY)";
   }
-  const title = t.counterpartyRaw ?? (t.channel === "POS" ? "Card payment (POS)" : t.memo ?? "Transaction");
+  const title = txnTitle(t, cat?.name);
+  const editableMoney = t.source === "manual" && !t.transferGroupId && !t.deletedAt;
 
   return (
     <>
@@ -93,6 +96,16 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
                   ))}
               </Select>
             </Field>
+            {editableMoney && (
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Amount (₹)">
+                  <Input name="amount" inputMode="decimal" defaultValue={formatPaise(t.amountMinor, { symbol: false }).replace(/,/g, "")} required />
+                </Field>
+                <Field label="When">
+                  <Input type="datetime-local" name="occurredAt" defaultValue={istDateTimeLocal(t.occurredAt)} required />
+                </Field>
+              </div>
+            )}
             <Field label="Note">
               <Input name="note" defaultValue={t.note ?? ""} maxLength={500} />
             </Field>
@@ -122,7 +135,7 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
         </Card>
 
         <div className="space-y-4">
-          {cat && !t.deletedAt && (
+          {cat && !t.deletedAt && t.channel !== "CASH" && (
             <Card>
               <CardTitle>Always categorize like this</CardTitle>
               <form action={ruleFromTransaction} className="space-y-2 text-sm">

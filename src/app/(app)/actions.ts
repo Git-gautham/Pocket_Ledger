@@ -26,6 +26,7 @@ import { normalizeBody } from "@/lib/ingest/text";
 import { reparseFailed } from "@/lib/ingest/service";
 import { ruleMatches, specificityScore, type RuleLike, type TxnFacts } from "@/lib/rules/engine";
 import type { DB } from "@/db";
+import { recordCashCount } from "@/lib/cash";
 
 const uuid = z.string().uuid();
 
@@ -82,11 +83,33 @@ export async function updateTransaction(formData: FormData) {
       edited.add("tags");
     }
   }
+  // Amount and time are editable only on manual entries; bank amounts change through the statement audit.
+  if (t.source === "manual" && !t.transferGroupId) {
+    const amount = formData.get("amount");
+    if (typeof amount === "string" && amount.trim()) {
+      const v = tryParsePaise(amount);
+      if (v === null) throw new Error("Amount must be like 120 or 120.50");
+      if (v !== t.amountMinor) {
+        patch.amountMinor = v;
+        edited.add("amount");
+      }
+    }
+    const when = formData.get("occurredAt");
+    if (typeof when === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(when)) {
+      const at = new Date(`${when}:00+05:30`);
+      if (at.getTime() !== t.occurredAt.getTime() && !Number.isNaN(at.getTime())) {
+        patch.occurredAt = at;
+        patch.txnDate = when.slice(0, 10);
+        patch.timeEstimated = false;
+        edited.add("date");
+      }
+    }
+  }
   if (Object.keys(patch).length === 0) return;
   patch.userEditedFields = [...edited];
   patch.updatedAt = new Date();
   await db.update(transactions).set(patch).where(eq(transactions.id, id));
-  await audit(db, user.id, "transaction", id, "edited", { categoryId: t.categoryId, note: t.note, tags: t.tags }, patch);
+  await audit(db, user.id, "transaction", id, "edited", { categoryId: t.categoryId, note: t.note, tags: t.tags, amountMinor: t.amountMinor, occurredAt: t.occurredAt }, patch);
   refresh();
 }
 
@@ -426,4 +449,17 @@ export async function saveTemplate(input: { id: string; subjectPattern: string; 
     .where(eq(parserTemplates.id, t.id));
   await audit(db, user.id, "parser_template", t.id, "updated", { bodyPattern: t.bodyPattern }, { bodyPattern: input.bodyPattern });
   refresh();
+}
+
+/* ── Cash ─────────────────────────────────────────────────────────────── */
+
+/** Weekly cash count (FR-CSH-4.3): books the gap as Cash: Unaccounted. */
+export async function countCash(formData: FormData) {
+  const { db, user } = await requireUser();
+  const raw = String(formData.get("counted") ?? "").trim();
+  const counted = raw === "0" || raw === "0.00" ? 0 : tryParsePaise(raw);
+  if (counted === null) throw new Error("Enter the cash you have, like 450 or 450.50");
+  const out = await recordCashCount(db, user.id, counted);
+  refresh();
+  return { adjustment: out.adjustment };
 }

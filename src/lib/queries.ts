@@ -67,8 +67,11 @@ export async function monthTotals(db: DB, userId: string, monthStart: string, mo
   let income = 0, spending = 0, investing = 0;
   for (const r of rows) {
     const n = Number(r.total);
+    const signed = r.direction === "debit" ? n : -n; // positive = money out
     if (r.type === "transfer") continue;
-    if (r.type === "investment") investing += r.direction === "debit" ? n : -n;
+    if (r.type === "investment") investing += signed;
+    else if (r.type === "income") income -= signed;
+    else if (r.type === "expense") spending += signed; // credits in an expense category (cash-count "over") reduce spending
     else if (r.direction === "credit") income += n;
     else spending += n;
   }

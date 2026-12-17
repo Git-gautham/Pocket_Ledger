@@ -4,6 +4,7 @@ import { formatDate, formatTimeIst } from "@/lib/dates";
 import { formatPaise } from "@/lib/money";
 import { Amount, Badge, CategoryDot } from "@/components/ui";
 import { CategoryPicker } from "./category-picker";
+import { txnTitle } from "@/lib/format";
 
 export function TxnList({ rows, categories }: { rows: Transaction[]; categories: Category[] }) {
   const byId = new Map(categories.map((c) => [c.id, c]));
@@ -30,7 +31,7 @@ export function TxnList({ rows, categories }: { rows: Transaction[]; categories:
             <ul className="divide-y divide-border overflow-hidden rounded-[var(--radius-card)] border border-border bg-surface">
               {list.map((t) => {
                 const cat = t.categoryId ? byId.get(t.categoryId) : undefined;
-                const title = t.counterpartyRaw ?? (t.channel === "POS" ? "Card payment (POS)" : t.memo ?? t.channel ?? "Transaction");
+                const title = txnTitle(t, cat?.name);
                 return (
                   <li key={t.id} className="flex items-center gap-3 px-3 py-3 sm:px-4">
                     <CategoryDot color={cat?.color} />

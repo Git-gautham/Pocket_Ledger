@@ -4,6 +4,7 @@ import type { DB } from "@/db";
 import { categories, ingestionState, rules, sourceEmails, transactions, type User } from "@/db/schema";
 import { SYSTEM } from "@/db/seed";
 import { normalizeCounterparty } from "@/lib/ingest/text";
+import { cashCountDue } from "@/lib/cash";
 
 export type AttentionItem = { key: string; title: string; detail: string; count: number; href: string; tone: "warn" | "danger" | "neutral" };
 
@@ -85,6 +86,18 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
       items.push({ key: "no-alerts", title: `No alerts for ${days} days`, detail: "Forwarding may have stopped. Check your Gmail filter.", count: days, href: "/settings#ingestion", tone: "warn" });
     }
   }
+  const cc = await cashCountDue(db, userId);
+  if (cc.due) {
+    items.push({
+      key: "cash-count",
+      title: "Count your cash",
+      detail: cc.days == null ? "You haven't counted your cash yet. It takes 10 seconds." : `Last counted ${cc.days} days ago.`,
+      count: 1,
+      href: "/cash#count",
+      tone: "neutral",
+    });
+  }
+
   if (ing?.gmailConfirmationCode && ing.gmailConfirmationAt && Date.now() - ing.gmailConfirmationAt.getTime() < 7 * 86_400_000) {
     items.push({ key: "gmail-code", title: "Gmail forwarding code received", detail: `Code ${ing.gmailConfirmationCode}. Enter it in Gmail to finish setup.`, count: 1, href: "/settings#ingestion", tone: "neutral" });
   }
@@ -92,5 +105,5 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
 }
 
 export function attentionTotal(items: AttentionItem[]) {
-  return items.filter((i) => i.key !== "gmail-code").reduce((s, i) => s + (i.key === "no-alerts" ? 1 : i.count), 0);
+  return items.filter((i) => i.key !== "gmail-code").reduce((s, i) => s + (i.key === "no-alerts" || i.key === "cash-count" ? 1 : i.count), 0);
 }

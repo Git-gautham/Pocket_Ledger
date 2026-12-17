@@ -11,8 +11,9 @@ The full specification is in [SPEC.md](SPEC.md).
 |---|---|---|
 | M0 | Scaffold, Google sign-in + PIN lock, schema, design system, PWA shell, theme | Done |
 | M1 | Email logging: signed intake, Canara templates T1/T2, test console, Needs attention, feed + detail, categories, rules engine, tracking start date | Done |
-| M2 | Cash wallet, "+ Cash" with offline sync, weekly cash count | Next (ATM → Cash Wallet transfers already work) |
-| M3–M6 | Dashboard charts, claims, statement audit, hardening | Planned |
+| M2 | Cash wallet, "+ Cash" with offline sync, ATM transfers, weekly cash count | Done |
+| M3 | Dashboard charts, calendar, budgets, recurring list, swipe actions | Next |
+| M4–M6 | Claims, statement audit, hardening | Planned |
 
 ## Stack
 
@@ -47,7 +48,15 @@ Send a sample alert to the running app (signed like the real relay):
 pnpm tsx scripts/send-fixture.ts tests/fixtures/emails/a1-upi-debit.eml http://localhost:3000
 ```
 
-Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, ingestion end to end on PGlite, webhook signatures).
+Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, ingestion end to end on PGlite, webhook signatures, cash balance, offline sync idempotency and cash counts).
+
+## Cash (M2)
+
+- **+ Cash** (floating button on desktop, centre tab on mobile): type the amount on the keypad, tap a category chip (your most used come first), tap Save. Spent or Received, optional note and time.
+- Entries are written to an IndexedDB outbox on the device first, then sent to `/api/cash/sync`. Offline entries wait there with a "waiting to sync" badge and go out automatically when the device is back online. Each entry has its own UUID, so a retry can never create a duplicate.
+- ATM withdrawals from bank alerts move money into the Cash Wallet as a transfer, not spending.
+- **Cash page**: balance = starting cash + ATM withdrawals + cash received − cash spent − count adjustments, with a warning if it would go below ₹0.
+- **Count your cash**: enter what's physically in your wallet. A shortfall is booked as *Cash: Unaccounted*; an excess as a correction. Needs attention reminds you when the last count is more than 7 days old.
 
 ## Deploying (all free tiers)
 
