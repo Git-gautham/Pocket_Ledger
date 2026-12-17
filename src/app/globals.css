@@ -19,6 +19,12 @@
   --warn-soft: #fef0c7;
   --danger-soft: #fee4e2;
   --ring: #10b981;
+  /* Chart roles (validated: dataviz validate_palette, light surface #ffffff) */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --deemph: #c4ccc8;
 }
 .dark {
   --bg: #0b100e;
@@ -36,6 +42,12 @@
   --warn-soft: #3a2a06;
   --danger-soft: #3b1512;
   --ring: #34d399;
+  /* Chart roles (validated against dark surface #121a17) */
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --grid: #25312c;
+  --axis: #3a4741;
+  --deemph: #4a5852;
 }
 
 @theme inline {
@@ -54,6 +66,10 @@
   --color-warn-soft: var(--warn-soft);
   --color-danger-soft: var(--danger-soft);
   --color-ring: var(--ring);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-grid: var(--grid);
+  --color-deemph: var(--deemph);
   --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
   --radius-card: 1rem;
 }

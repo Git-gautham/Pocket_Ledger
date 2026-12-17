@@ -7,7 +7,9 @@ import { z } from "zod";
 import {
   accounts,
   auditLog,
+  budgets,
   categories,
+  recurringItems,
   parserTemplates,
   ruleApplyBatches,
   rules,
@@ -462,4 +464,79 @@ export async function countCash(formData: FormData) {
   const out = await recordCashCount(db, user.id, counted);
   refresh();
   return { adjustment: out.adjustment };
+}
+
+/* ── Budgets (5.9) ────────────────────────────────────────────────────── */
+
+/** Form fields: budget_<categoryId> and budget_all, in rupees. Blank or 0 removes the budget. */
+export async function saveBudgets(formData: FormData) {
+  const { db, user } = await requireUser();
+  const cats = await db.select({ id: categories.id }).from(categories).where(eq(categories.userId, user.id));
+  const valid = new Set(cats.map((c) => c.id));
+  const wanted: { categoryId: string | null; amountMinor: number }[] = [];
+  for (const [k, v] of formData.entries()) {
+    if (!k.startsWith("budget_") || typeof v !== "string") continue;
+    const key = k.slice("budget_".length);
+    const categoryId = key === "all" ? null : key;
+    if (categoryId && !valid.has(categoryId)) continue;
+    const trimmed = v.trim();
+    if (!trimmed || trimmed === "0") continue;
+    const amt = tryParsePaise(trimmed);
+    if (amt === null) throw new Error(`"${trimmed}" isn't an amount`);
+    wanted.push({ categoryId, amountMinor: amt });
+  }
+  await db.transaction(async (tx) => {
+    await tx.delete(budgets).where(eq(budgets.userId, user.id));
+    if (wanted.length) await tx.insert(budgets).values(wanted.map((w) => ({ userId: user.id, ...w })));
+  });
+  await audit(db, user.id, "user", user.id, "budgets_saved", null, { count: wanted.length });
+  refresh();
+}
+
+/* ── Recurring (5.8) ──────────────────────────────────────────────────── */
+
+export async function saveRecurring(formData: FormData) {
+  const { db, user } = await requireUser();
+  const data = z
+    .object({
+      name: z.string().trim().min(1).max(60),
+      amount: z.string(),
+      tolerance: z.string(),
+      dayOfMonth: z.coerce.number().int().min(1).max(31),
+      dayTolerance: z.coerce.number().int().min(0).max(10),
+      categoryId: z.string().uuid().or(z.literal("")),
+      payee: z.string().trim().max(80),
+    })
+    .parse({
+      name: formData.get("name"),
+      amount: formData.get("amount") ?? "",
+      tolerance: formData.get("tolerance") ?? "0",
+      dayOfMonth: formData.get("dayOfMonth"),
+      dayTolerance: formData.get("dayTolerance") ?? 3,
+      categoryId: formData.get("categoryId") ?? "",
+      payee: formData.get("payee") ?? "",
+    });
+  const expected = tryParsePaise(data.amount);
+  if (expected === null) throw new Error("Expected amount must be like 100 or 100.50");
+  const tol = data.tolerance.trim() === "" || data.tolerance.trim() === "0" ? 0 : tryParsePaise(data.tolerance);
+  if (tol === null) throw new Error("Tolerance must be an amount");
+  if (!data.payee && !data.categoryId) throw new Error("Give a payee name or a category so it can be matched");
+  const matcher: RuleCondition[] = data.payee ? [{ field: "name", op: "contains", value: data.payee }] : [];
+  await db.insert(recurringItems).values({
+    userId: user.id,
+    name: data.name,
+    expectedAmountMinor: expected,
+    amountTolerance: tol,
+    dayOfMonth: data.dayOfMonth,
+    dayTolerance: data.dayTolerance,
+    categoryId: data.categoryId || null,
+    matcher,
+  });
+  refresh();
+}
+
+export async function deleteRecurring(id: string) {
+  const { db, user } = await requireUser();
+  await db.delete(recurringItems).where(and(eq(recurringItems.id, uuid.parse(id)), eq(recurringItems.userId, user.id)));
+  refresh();
 }

@@ -5,6 +5,7 @@ import { formatPaise } from "@/lib/money";
 import { Amount, Badge, CategoryDot } from "@/components/ui";
 import { CategoryPicker } from "./category-picker";
 import { txnTitle } from "@/lib/format";
+import { SwipeProvider, SwipeRow } from "./swipe-row";
 
 export function TxnList({ rows, categories }: { rows: Transaction[]; categories: Category[] }) {
   const byId = new Map(categories.map((c) => [c.id, c]));
@@ -13,6 +14,7 @@ export function TxnList({ rows, categories }: { rows: Transaction[]; categories:
   const active = categories.filter((c) => !c.isArchived);
 
   return (
+    <SwipeProvider categories={active.map((c) => ({ id: c.id, name: c.name, type: c.type, color: c.color }))}>
     <div className="space-y-5">
       {[...groups.entries()].map(([date, list]) => {
         const net = list.reduce((s, t) => {
@@ -33,7 +35,7 @@ export function TxnList({ rows, categories }: { rows: Transaction[]; categories:
                 const cat = t.categoryId ? byId.get(t.categoryId) : undefined;
                 const title = txnTitle(t, cat?.name);
                 return (
-                  <li key={t.id} className="flex items-center gap-3 px-3 py-3 sm:px-4">
+                  <SwipeRow key={t.id} id={t.id} title={title} categoryId={t.categoryId}>
                     <CategoryDot color={cat?.color} />
                     <div className="min-w-0 flex-1">
                       <Link href={`/transactions/${t.id}`} className="block truncate font-medium hover:underline">
@@ -55,7 +57,7 @@ export function TxnList({ rows, categories }: { rows: Transaction[]; categories:
                       <Amount minor={t.amountMinor} direction={t.direction} />
                       <CategoryPicker id={t.id} value={t.categoryId} categories={active} className="hidden sm:block" />
                     </div>
-                  </li>
+                  </SwipeRow>
                 );
               })}
             </ul>
@@ -63,5 +65,6 @@ export function TxnList({ rows, categories }: { rows: Transaction[]; categories:
         );
       })}
     </div>
+    </SwipeProvider>
   );
 }
