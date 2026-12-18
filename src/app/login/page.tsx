@@ -9,10 +9,12 @@ const MESSAGES: Record<string, string> = {
   pin: "Too many wrong PINs, or you reset your PIN. Sign in again to set a new one.",
 };
 
-export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string; reason?: string }> }) {
+export default async function LoginPage({ searchParams }: { searchParams: Promise<{ error?: string; reason?: string; callbackUrl?: string }> }) {
   const session = await auth();
   if (session?.user) redirect("/");
   const sp = await searchParams;
+  // Only same-site paths, so the link can't send you to another site after sign-in.
+  const back = sp.callbackUrl && /^\/(?![/\\])/.test(sp.callbackUrl) ? sp.callbackUrl : "/";
   const msg = MESSAGES[sp.error ?? ""] ?? MESSAGES[sp.reason ?? ""] ?? (sp.error ? "Sign-in failed. Try again." : null);
   return (
     <main className="flex min-h-dvh items-center justify-center p-6">
@@ -29,7 +31,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           className="mt-6"
           action={async () => {
             "use server";
-            await signIn("google", { redirectTo: "/" });
+            await signIn("google", { redirectTo: back });
           }}
         >
           <Button size="lg" className="w-full">

@@ -90,3 +90,9 @@ export function flush(): Promise<{ synced: number; left: number }> {
   });
   return flushing;
 }
+
+/** Drop anything queued (used after "Delete all data" so old cash entries don't come back). */
+export async function clearOutbox() {
+  await run("readwrite", (s) => s.clear());
+  notify();
+}

@@ -49,6 +49,7 @@ export type UserSettings = {
   startingCashMinor: number;
   onboarded: boolean;
   bankAnchored?: boolean;
+  lastExportAt?: string;
 };
 
 export const defaultSettings: UserSettings = {

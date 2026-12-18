@@ -7,6 +7,7 @@ import { normalizeCounterparty } from "@/lib/ingest/text";
 import { cashCountDue } from "@/lib/cash";
 import { storageUsage } from "@/lib/insights";
 import { linkableCondition } from "@/lib/claims";
+import { backupDue } from "@/lib/backup";
 
 export type AttentionItem = { key: string; title: string; detail: string; count: number; href: string; tone: "warn" | "danger" | "neutral" };
 
@@ -125,6 +126,20 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
     });
   }
 
+  if (backupDue(user.settings.lastExportAt)) {
+    const [{ n }] = await db.select({ n: count() }).from(transactions).where(and(eq(transactions.userId, user.id), isNull(transactions.deletedAt)));
+    if (Number(n) > 0) {
+      items.push({
+        key: "backup",
+        title: "Backup due",
+        detail: user.settings.lastExportAt ? "Your last backup is more than 30 days old. Download one to your laptop." : "You haven't downloaded a backup yet.",
+        count: 1,
+        href: "/settings#backup",
+        tone: "neutral",
+      });
+    }
+  }
+
   const storage = await storageUsage(db);
   if (storage && storage.ratio >= 0.8) {
     items.push({
@@ -132,7 +147,7 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
       title: `Database ${Math.round(storage.ratio * 100)}% full`,
       detail: "The free plan stops saving new data at 1 GB. Export a backup and shorten email retention in Settings.",
       count: 1,
-      href: "/settings",
+      href: "/settings#backup",
       tone: "danger",
     });
   }
@@ -144,7 +159,7 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
 }
 
 export function attentionTotal(items: AttentionItem[]) {
-  return items.filter((i) => i.key !== "gmail-code").reduce((s, i) => s + (i.key === "no-alerts" || i.key === "cash-count" || i.key === "storage" ? 1 : i.count), 0);
+  return items.filter((i) => i.key !== "gmail-code").reduce((s, i) => s + (i.key === "no-alerts" || i.key === "cash-count" || i.key === "storage" || i.key === "backup" ? 1 : i.count), 0);
 }
 
 /** From the 3rd of a month, ask for last month's statement until one covering its end is uploaded. */

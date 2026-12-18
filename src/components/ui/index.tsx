@@ -79,11 +79,12 @@ export function Label({ className, ...props }: React.LabelHTMLAttributes<HTMLLab
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return (
-    <div className="space-y-1">
-      <Label>{label}</Label>
+    // Wrapping the control in its <label> names it for screen readers without needing ids.
+    <label className="block space-y-1">
+      <span className="mb-1 block text-sm font-medium">{label}</span>
       {children}
-      {hint && <p className="text-xs text-muted">{hint}</p>}
-    </div>
+      {hint && <span className="block text-xs text-muted">{hint}</span>}
+    </label>
   );
 }
 

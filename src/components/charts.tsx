@@ -84,7 +84,7 @@ export function ColumnChart({ data, title, average = true, tickEvery = 5 }: { da
       )}
       <div ref={ref} className="relative w-full" style={{ height: H }}>
         {width > 0 && (
-          <svg width={width} height={H} role="img" aria-label={`${title}. Peak ${rupees(peak)}.`} className="block overflow-visible">
+          <svg width={width} height={H} role="group" aria-label={`${title}. Peak ${rupees(peak)}.`} className="block overflow-visible">
             {ticks.map((t) => (
               <g key={t}>
                 <line x1={left} x2={width - right} y1={y(t)} y2={y(t)} stroke={t === 0 ? "var(--axis)" : "var(--grid)"} strokeWidth={1} />
@@ -214,7 +214,8 @@ export function CashFlowBar({ incomeMinor, spentMinor, investedMinor }: { income
           const fits = width > 0 && (pct / 100) * width > text.length * 7 + 12 && incomeMinor > 0;
           return (
             <div key={p.key} title={`${p.name}: ${rupees(p.value)}`} className="flex h-full items-center rounded-[4px] px-1.5" style={{ width: `${pct}%`, background: p.color }}>
-              {fits && <span className="tabular text-xs font-semibold text-white">{text}</span>}
+              {/* Dark ink passes 4.5:1 on both series colours in both themes; white does not. */}
+              {fits && <span className="tabular text-xs font-semibold text-[#0b100e]">{text}</span>}
             </div>
           );
         })}
