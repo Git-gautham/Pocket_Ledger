@@ -15,7 +15,7 @@ The full specification is in [SPEC.md](SPEC.md).
 | M3 | Dashboard charts, calendar, budgets, recurring list, swipe actions | Done |
 | M4 | Claims and friend repayments | Done |
 | M5 | Statement audit | Done |
-| M6 | Hardening | Next |
+| M6 | Hardening: backup and delete-all, strict CSP, accessibility pass, speed checks, docs | Done |
 
 ## Stack
 
@@ -89,6 +89,14 @@ Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, in
 - **Mark audit complete** needs every difference decided, or a note accepting the rest. From the 3rd of each month, Needs attention reminds you to upload last month's statement.
 - The parser lives in `src/lib/statements/parse.ts` (a `StatementParser` profile). Test fixtures in `tests/fixtures/canara.ts` copy the e-passbook layout with made-up data.
 
+## Backup and your data (M6)
+
+- **Settings → Backup and data → Download full backup** saves everything (transactions, categories, rules, claims, statements, settings) as one JSON file. **Transactions as CSV** gives a spreadsheet; cells that start with `=`, `+`, `-` or `@` get a leading `'` so a spreadsheet can't run them as formulas.
+- Add a **passphrase** to lock either file before it's saved. Locking happens in the browser (PBKDF2-SHA256 with 310,000 rounds, then AES-256-GCM), so the passphrase never reaches the server. The file ends in `.locked`; open it again under **Open a locked backup**. A lost passphrase can't be recovered.
+- A browser can't save to your laptop on its own, so **Needs attention** shows *Backup due* when your last download is more than 30 days old.
+- **Delete all data** (type `DELETE`) removes every row the app holds for you, clears any offline cash entries waiting on this device, and starts setup again. Download a backup first.
+- **Stop or reset forwarding** (Settings → Ingestion) explains how to remove the Gmail filter and how to rotate `INGEST_HMAC_SECRET` so old relays are refused.
+
 ## Deploying (all free tiers)
 
 1. **Neon**: create a project, copy the pooled connection string into `DATABASE_URL`. Run `pnpm db:migrate` and `pnpm db:seed` against it.
@@ -118,3 +126,14 @@ drizzle/              SQL migrations (forward-only)
 - The PIN is a device-side lock: PBKDF2-SHA256 (310k iterations) via WebCrypto, stored only in the browser. Five wrong tries wipe it and force a fresh Google sign-in.
 - Cleaned email copies are AES-256-GCM encrypted with `APP_ENCRYPTION_KEY`. Amounts, dates and payee names are stored readable so totals and rules work.
 - Logs from the webhook carry only the outcome, never amounts, payees or bodies.
+- Every page (except `/login`) checks the session in `src/proxy.ts`; unauthenticated API calls get `401`, pages redirect to sign-in and return to where you were.
+- Strict Content Security Policy (`src/lib/csp.ts`): scripts run only with a per-request nonce (`'strict-dynamic'`), no framing, no plugins, forms post only to the app or Google sign-in. Plus HSTS, `nosniff`, `X-Frame-Options: DENY`, a tight `Permissions-Policy` and no `X-Powered-By`.
+- The webhook checks an HMAC signature, a 5-minute timestamp window and the Message-ID (replays are no-ops), and is rate limited.
+- Statement PDFs and their passwords never leave the browser; backup passphrases neither.
+- Turn on 2-step verification for the Google, Vercel and Neon accounts.
+
+## Quality checks
+
+- `pnpm test` runs the Vitest suites (parsers, rules, cash, claims, statement audit, backup, CSP, and a 2,000-line reconciliation speed check against the 30-second target in spec 11).
+- Every screen was checked with axe-core against WCAG 2.1 A and AA in light and dark themes; colour is never the only signal (amounts carry a sign, badges carry words).
+- Lists load 50 rows at a time (up to 500 per page) instead of rendering thousands at once.

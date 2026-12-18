@@ -8,6 +8,7 @@ import { Badge, Card, CardTitle, PageHeader } from "@/components/ui";
 import { SettingsForm } from "@/components/settings-form";
 import { TestConsole } from "@/components/test-console";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { BackupPanel } from "@/components/backup-panel";
 
 export const metadata = { title: "Settings" };
 
@@ -85,6 +86,16 @@ export default async function SettingsPage() {
             ))}
           </ol>
           <details className="mt-4 text-sm">
+            <summary className="cursor-pointer text-muted">Stop or reset forwarding</summary>
+            <ol className="mt-2 list-decimal space-y-1 pl-5 text-muted">
+              <li>To stop: in your personal Gmail, delete the filter that forwards Canara alerts, then remove the forwarding address.</li>
+              <li>
+                To cut off anything already sending to the webhook: set a new <code>INGEST_HMAC_SECRET</code> in Vercel (redeploy), and paste the same value as HMAC_SECRET in the
+                Apps Script&apos;s Script properties. Requests signed with the old secret are refused from then on.
+              </li>
+            </ol>
+          </details>
+          <details className="mt-4 text-sm">
             <summary className="cursor-pointer text-muted">Alternative: {cloudflareWorkerSource.label}</summary>
             <p className="mt-2 text-muted">{cloudflareWorkerSource.description}</p>
           </details>
@@ -101,6 +112,11 @@ export default async function SettingsPage() {
             <p className="text-sm text-muted">Follows your device unless you pick one.</p>
           </div>
           <ThemeToggle />
+        </Card>
+
+        <Card id="backup">
+          <CardTitle>Backup and data</CardTitle>
+          <BackupPanel lastExport={s.lastExportAt ? formatDate(new Date(s.lastExportAt)) : null} />
         </Card>
 
         <Card>
