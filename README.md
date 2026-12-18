@@ -14,8 +14,8 @@ The full specification is in [SPEC.md](SPEC.md).
 | M2 | Cash wallet, "+ Cash" with offline sync, ATM transfers, weekly cash count | Done |
 | M3 | Dashboard charts, calendar, budgets, recurring list, swipe actions | Done |
 | M4 | Claims and friend repayments | Done |
-| M5 | Statement audit | Next |
-| M6 | Hardening | Planned |
+| M5 | Statement audit | Done |
+| M6 | Hardening | Next |
 
 ## Stack
 
@@ -78,6 +78,16 @@ Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, in
 - **Friend repayments and refunds**: open the credit and choose **Pays back an expense**, then the spend (spends to the same payee are starred) and an optional amount. A ₹1,200 dinner with three ₹300 repayments shows a net cost of ₹300. A credit from someone you paid in the last 30 days gets a "Link it" chip, and appears under Needs attention.
 - **Split** a spend across categories from its page; the parts must add up to the total.
 - **Net and Gross**: Home and Insights show net spending by default (repayments, refunds and claims taken off). The toggle on Insights shows gross.
+
+## Monthly statement audit (M5)
+
+- **Statements → Upload**: pick the Canara e-passbook PDF. It's opened in your browser with pdf.js; only the text positions and a SHA-256 of the file reach the server. The PDF and its password are never uploaded or stored. Scanned PDFs are refused with a clear message.
+- A **preview** shows the period, line count, money in and out, opening and closing balance, and rows that couldn't be read. It checks that the running balance adds up. Lines before the tracking start date, and lines already imported from an overlapping statement, are skipped. Uploading the same file again opens the existing audit.
+- **Matching**: same UPI reference first; then exact amount, date within ±1 day and a similar payee name; then exact amount and date alone (marked low confidence). Tolerances are in Settings.
+- **Every difference is yours to decide**: missing in the app (add it, link it, or ignore with a reason), missing from the statement (keep, mark failed, delete), amount or date differences, duplicates, reversals, ATM withdrawals not in the cash wallet, and more. The recommended choice is highlighted but never applied for you. Every decision can be undone. On a phone the differences come one card at a time.
+- Matched entries get an **Audited ✓** badge. Changing an audited entry's amount, date or direction turns it into **Edited after audit**. Nothing is ever locked. Empty payees (for example card payments) are filled from the statement narration.
+- **Mark audit complete** needs every difference decided, or a note accepting the rest. From the 3rd of each month, Needs attention reminds you to upload last month's statement.
+- The parser lives in `src/lib/statements/parse.ts` (a `StatementParser` profile). Test fixtures in `tests/fixtures/canara.ts` copy the e-passbook layout with made-up data.
 
 ## Deploying (all free tiers)
 

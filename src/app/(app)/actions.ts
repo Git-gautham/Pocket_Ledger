@@ -23,6 +23,7 @@ import {
   type RuleCondition,
   type Transaction,
 } from "@/db/schema";
+import { auditStateAfterEdit } from "@/lib/statements/audit-state";
 import { requireUser } from "@/lib/session";
 import { decrypt } from "@/lib/crypto";
 import { formatPaise, tryParsePaise } from "@/lib/money";
@@ -123,6 +124,8 @@ export async function updateTransaction(formData: FormData) {
     }
   }
   if (Object.keys(patch).length === 0) return;
+  const auditState = auditStateAfterEdit(t, patch);
+  if (auditState) patch.reconciliationState = auditState;
   patch.userEditedFields = [...edited];
   patch.updatedAt = new Date();
   await db.update(transactions).set(patch).where(eq(transactions.id, id));
@@ -382,6 +385,8 @@ export async function saveSettings(formData: FormData) {
       noAlertDays: z.coerce.number().int().min(1).max(30),
       retentionMonths: z.coerce.number().int().min(1).max(60),
       requireVerifiedSender: z.boolean(),
+      dateDays: z.coerce.number().int().min(0).max(7),
+      nameSimilarity: z.coerce.number().min(0).max(1),
     })
     .parse({
       trackingStartDate: formData.get("trackingStartDate"),
@@ -391,6 +396,8 @@ export async function saveSettings(formData: FormData) {
       noAlertDays: formData.get("noAlertDays"),
       retentionMonths: formData.get("retentionMonths"),
       requireVerifiedSender: formData.get("requireVerifiedSender") === "on",
+      dateDays: formData.get("dateDays") ?? 1,
+      nameSimilarity: formData.get("nameSimilarity") ?? 0.6,
     });
   const cash = data.startingCash.trim() === "" || data.startingCash.trim() === "0" ? 0 : tryParsePaise(data.startingCash);
   if (cash === null) throw new Error("Starting cash must be an amount like 500 or 500.50");
@@ -402,6 +409,7 @@ export async function saveSettings(formData: FormData) {
     retentionMonths: data.retentionMonths,
     requireVerifiedSender: data.requireVerifiedSender,
     startingCashMinor: cash,
+    tolerances: { dateDays: data.dateDays, nameSimilarity: data.nameSimilarity },
     onboarded: true,
   };
   await db.transaction(async (tx) => {

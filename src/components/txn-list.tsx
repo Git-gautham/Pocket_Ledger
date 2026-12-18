@@ -51,6 +51,9 @@ export async function TxnList({ rows, categories }: { rows: Transaction[]; categ
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
                         <span>{t.timeEstimated ? "time unknown" : formatTimeIst(t.occurredAt)}</span>
                         {t.channel && <span>· {t.channel}</span>}
+                        {t.reconciliationState === "audited" && <Badge tone="accent">Audited ✓</Badge>}
+                        {t.reconciliationState === "edited_after_audit" && <Badge tone="warn">Edited after audit</Badge>}
+                        {t.status === "void" && <Badge tone="danger">Failed</Badge>}
                         {t.status === "needs_review" && <Badge tone="warn">Unverified</Badge>}
                         {t.possibleDuplicate && <Badge tone="warn">Possible duplicate</Badge>}
                         {cat?.name === "Uncategorized" && <Badge tone="warn">Uncategorized</Badge>}

@@ -10,6 +10,7 @@ export type TxnFilters = {
   direction?: "debit" | "credit";
   status?: "review" | "confirmed" | "linkable";
   source?: "email" | "statement" | "manual";
+  audit?: "audited" | "edited_after_audit" | "none";
   account?: string;
   from?: string;
   to?: string;
@@ -29,6 +30,7 @@ export async function listTransactions(db: DB, userId: string, f: TxnFilters) {
   if (f.status === "review") where.push(or(eq(transactions.status, "needs_review"), eq(transactions.possibleDuplicate, true))!);
   if (f.status === "confirmed") where.push(eq(transactions.status, "confirmed"));
   if (f.status === "linkable") where.push(linkableCondition());
+  if (f.audit) where.push(eq(transactions.reconciliationState, f.audit));
   if (f.from) where.push(gte(transactions.txnDate, f.from));
   if (f.to) where.push(lte(transactions.txnDate, f.to));
   const limit = Math.min(Math.max(f.limit ?? 50, 10), 500);
