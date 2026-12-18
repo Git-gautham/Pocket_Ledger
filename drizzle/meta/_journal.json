@@ -15,6 +15,13 @@
       "when": 1797554613271,
       "tag": "0001_m4_claims",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797555999314,
+      "tag": "0002_m5_statements",
+      "breakpoints": true
     }
   ]
 }

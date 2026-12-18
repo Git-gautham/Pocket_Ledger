@@ -65,6 +65,13 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
             {t.status === "needs_review" && <Badge tone="warn">Unverified sender</Badge>}
             {t.possibleDuplicate && <Badge tone="warn">Possible duplicate</Badge>}
             {t.transferGroupId && <Badge>Transfer</Badge>}
+            {t.reconciliationState === "audited" && <Badge tone="accent">Audited ✓</Badge>}
+            {t.reconciliationState === "edited_after_audit" && (
+              <Badge tone="warn" title="The amount, date or direction changed after the statement audit">
+                Edited after audit
+              </Badge>
+            )}
+            {t.status === "void" && <Badge tone="danger">Failed</Badge>}
             <Badge>{t.source}</Badge>
           </div>
         </div>

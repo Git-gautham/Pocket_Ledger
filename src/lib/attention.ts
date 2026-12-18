@@ -1,7 +1,7 @@
 import "server-only";
 import { and, count, eq, isNull, or, sql } from "drizzle-orm";
 import type { DB } from "@/db";
-import { categories, ingestionState, rules, sourceEmails, transactions, type User } from "@/db/schema";
+import { categories, ingestionState, reconciliationConflicts, rules, sourceEmails, statements, transactions, type User } from "@/db/schema";
 import { SYSTEM } from "@/db/seed";
 import { normalizeCounterparty } from "@/lib/ingest/text";
 import { cashCountDue } from "@/lib/cash";
@@ -102,6 +102,17 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
       items.push({ key: "no-alerts", title: `No alerts for ${days} days`, detail: "Forwarding may have stopped. Check your Gmail filter.", count: days, href: "/settings#ingestion", tone: "warn" });
     }
   }
+  // Statement audit (spec 5.8, 6).
+  const [conf] = await db
+    .select({ n: count() })
+    .from(reconciliationConflicts)
+    .where(and(eq(reconciliationConflicts.userId, userId), eq(reconciliationConflicts.status, "open")));
+  if (conf.n > 0)
+    items.push({ key: "statement-conflicts", title: "Statement differences to decide", detail: "Lines that don't match between the bank statement and the app.", count: conf.n, href: "/statements", tone: "warn" });
+  const due = statementDue(today, user.trackingStartDate, (await db.select({ end: statements.periodEnd }).from(statements).where(eq(statements.userId, userId))).map((r) => r.end));
+  if (due)
+    items.push({ key: "statement-due", title: "Upload last month's statement", detail: `Check ${due} against the bank's PDF statement.`, count: 1, href: "/statements/upload", tone: "neutral" });
+
   const cc = await cashCountDue(db, userId);
   if (cc.due) {
     items.push({
@@ -134,4 +145,16 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
 
 export function attentionTotal(items: AttentionItem[]) {
   return items.filter((i) => i.key !== "gmail-code").reduce((s, i) => s + (i.key === "no-alerts" || i.key === "cash-count" || i.key === "storage" ? 1 : i.count), 0);
+}
+
+/** From the 3rd of a month, ask for last month's statement until one covering its end is uploaded. */
+export function statementDue(today: string, trackingStart: string, periodEnds: (string | null)[]): string | null {
+  if (Number(today.slice(8, 10)) < 3) return null;
+  const firstOfMonth = `${today.slice(0, 7)}-01`;
+  const lastMonthEnd = new Date(Date.parse(`${firstOfMonth}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+  if (lastMonthEnd < trackingStart) return null;
+  // Canara periods don't follow calendar months; one ending in the last few days of the month counts.
+  const covered = periodEnds.some((e) => e && e >= new Date(Date.parse(`${lastMonthEnd}T00:00:00Z`) - 4 * 86_400_000).toISOString().slice(0, 10));
+  if (covered) return null;
+  return new Date(`${lastMonthEnd}T00:00:00Z`).toLocaleString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" });
 }

@@ -8,5 +8,6 @@ export default defineConfig({
       "server-only": path.resolve(import.meta.dirname, "tests/server-only-stub.ts"),
     },
   },
-  test: { environment: "node", include: ["tests/**/*.test.ts"], testTimeout: 30000 },
+  // Each PGlite test file starts its own WASM Postgres; too many at once can fail to initialise.
+  test: { environment: "node", include: ["tests/**/*.test.ts"], testTimeout: 30000, maxWorkers: 3 },
 });

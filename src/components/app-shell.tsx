@@ -3,7 +3,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { AlertCircle, BarChart3, Gauge, HandCoins, Home, ListOrdered, Menu, Plus, Repeat, Settings, Tags, Wallet, Wand2 } from "lucide-react";
+import { AlertCircle, BarChart3, FileCheck2, Gauge, HandCoins, Home, ListOrdered, Menu, Plus, Repeat, Settings, Tags, Wallet, Wand2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ThemeToggle } from "./theme-toggle";
 import { QuickCash, type QuickCategory } from "./quick-cash";
@@ -17,6 +17,7 @@ const NAV = [
   { href: "/cash", label: "Cash", icon: Wallet },
   { href: "/attention", label: "Needs attention", icon: AlertCircle },
   { href: "/claims", label: "Claims", icon: HandCoins },
+  { href: "/statements", label: "Statements", icon: FileCheck2 },
   { href: "/budgets", label: "Budgets", icon: Gauge },
   { href: "/recurring", label: "Recurring", icon: Repeat },
   { href: "/categories", label: "Categories", icon: Tags },

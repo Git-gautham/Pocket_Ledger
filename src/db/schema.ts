@@ -251,6 +251,11 @@ export const statements = pgTable(
     status: text("status").notNull().default("draft"),
     auditCompleteAt: timestamp("audit_complete_at", { withTimezone: true }),
     fileBlobRefEnc: text("file_blob_ref_enc"),
+    profile: text("profile"),
+    /** Rows the parser couldn't read: { page, text, reason, ignored }. They block "audit complete" until ignored. */
+    unparsed: jsonb("unparsed").$type<{ page: number; text: string; reason: string; ignored?: boolean }[]>().notNull().default([]),
+    warnings: jsonb("warnings").$type<string[]>().notNull().default([]),
+    auditNote: text("audit_note"),
   },
   (t) => [uniqueIndex("statements_user_hash_uq").on(t.userId, t.fileHash)],
 );
@@ -268,10 +273,13 @@ export const statementLines = pgTable("statement_lines", {
   parsedName: text("parsed_name"),
   parsedVpa: text("parsed_vpa"),
   channel: text("channel"),
+  time: text("time"),
+  hint: text("hint"),
 });
 
 export const reconciliationMatches = pgTable("reconciliation_matches", {
   ...owned,
+  statementId: uuid("statement_id"),
   statementLineId: uuid("statement_line_id").notNull(),
   transactionId: uuid("transaction_id").notNull(),
   pass: integer("pass").notNull(),
@@ -289,7 +297,19 @@ export const reconciliationConflicts = pgTable("reconciliation_conflicts", {
   resolution: text("resolution"),
   resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   note: text("note"),
+  lineIds: uuid("line_ids").array().notNull().default(sql`'{}'::uuid[]`),
+  details: jsonb("details").$type<Record<string, unknown>>().notNull().default({}),
+  /** What a resolution changed, so it can be undone (spec 6.4). */
+  undo: jsonb("undo").$type<ResolutionUndo | null>(),
 });
+
+export type ResolutionUndo = {
+  createdTxnIds: string[];
+  createdMatchIds: string[];
+  deletedMatchIds?: string[];
+  restore: { id: string; before: Record<string, unknown> }[];
+  createdRuleId?: string | null;
+};
 
 export const people = pgTable("people", { ...owned, name: text("name").notNull() });
 

@@ -37,6 +37,8 @@ export default async function SettingsPage() {
             noAlertDays={s.noAlertDays}
             retentionMonths={s.retentionMonths}
             requireVerifiedSender={s.requireVerifiedSender}
+            dateDays={s.tolerances?.dateDays ?? 1}
+            nameSimilarity={s.tolerances?.nameSimilarity ?? 0.6}
           />
         </Card>
 

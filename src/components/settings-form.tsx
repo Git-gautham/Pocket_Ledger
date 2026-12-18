@@ -12,6 +12,8 @@ export function SettingsForm(props: {
   noAlertDays: number;
   retentionMonths: number;
   requireVerifiedSender: boolean;
+  dateDays: number;
+  nameSimilarity: number;
 }) {
   const [pending, start] = useTransition();
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -47,6 +49,12 @@ export function SettingsForm(props: {
       </Field>
       <Field label="Keep cleaned email copies for (months)">
         <Input type="number" name="retentionMonths" min={1} max={60} defaultValue={props.retentionMonths} />
+      </Field>
+      <Field label="Statement audit: dates may differ by (days)">
+        <Input type="number" name="dateDays" min={0} max={7} defaultValue={props.dateDays} />
+      </Field>
+      <Field label="Statement audit: payee names must be this similar (0 to 1)">
+        <Input type="number" name="nameSimilarity" min={0} max={1} step={0.05} defaultValue={props.nameSimilarity} />
       </Field>
       <label className="flex items-center gap-2 text-sm sm:col-span-2">
         <input type="checkbox" name="requireVerifiedSender" defaultChecked={props.requireVerifiedSender} />
