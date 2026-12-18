@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { AlertCircle, ChevronRight, Gauge, Repeat, Settings, Tags, Wallet, Wand2 } from "lucide-react";
+import { AlertCircle, ChevronRight, Gauge, HandCoins, Repeat, Settings, Tags, Wallet, Wand2 } from "lucide-react";
 import { signOut } from "@/auth";
 import { Button, Card, PageHeader } from "@/components/ui";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -9,6 +9,7 @@ export const metadata = { title: "More" };
 const LINKS = [
   { href: "/attention", label: "Needs attention", icon: AlertCircle },
   { href: "/cash", label: "Cash", icon: Wallet },
+  { href: "/claims", label: "Claims", icon: HandCoins },
   { href: "/budgets", label: "Budgets", icon: Gauge },
   { href: "/recurring", label: "Recurring", icon: Repeat },
   { href: "/categories", label: "Categories", icon: Tags },

@@ -310,6 +310,8 @@ export const claimItems = pgTable("claim_items", {
 
 export const claimSettlements = pgTable("claim_settlements", {
   ...owned,
+  claimId: uuid("claim_id"),
+  /** Null when this is the unallocated excess of a credit. */
   claimItemId: uuid("claim_item_id"),
   creditTransactionId: uuid("credit_transaction_id").notNull(),
   amountMinor: money("amount_minor").notNull(),

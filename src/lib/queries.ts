@@ -2,12 +2,13 @@ import "server-only";
 import { and, asc, desc, eq, gte, ilike, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db";
 import { accounts, categories, transactions, type Category } from "@/db/schema";
+import { linkableCondition } from "@/lib/claims";
 
 export type TxnFilters = {
   q?: string;
   category?: string;
   direction?: "debit" | "credit";
-  status?: "review" | "confirmed";
+  status?: "review" | "confirmed" | "linkable";
   source?: "email" | "statement" | "manual";
   account?: string;
   from?: string;
@@ -27,6 +28,7 @@ export async function listTransactions(db: DB, userId: string, f: TxnFilters) {
   if (f.account) where.push(eq(transactions.accountId, f.account));
   if (f.status === "review") where.push(or(eq(transactions.status, "needs_review"), eq(transactions.possibleDuplicate, true))!);
   if (f.status === "confirmed") where.push(eq(transactions.status, "confirmed"));
+  if (f.status === "linkable") where.push(linkableCondition());
   if (f.from) where.push(gte(transactions.txnDate, f.from));
   if (f.to) where.push(lte(transactions.txnDate, f.to));
   const limit = Math.min(Math.max(f.limit ?? 50, 10), 500);
@@ -48,32 +50,4 @@ export async function listAccounts(db: DB, userId: string) {
   return db.select().from(accounts).where(eq(accounts.userId, userId));
 }
 
-/** Month totals for the home screen (full charts arrive with M3). Transfers excluded. */
-export async function monthTotals(db: DB, userId: string, monthStart: string, monthEnd: string) {
-  const rows = await db
-    .select({ type: categories.type, direction: transactions.direction, total: sql<string>`coalesce(sum(${transactions.amountMinor}), 0)` })
-    .from(transactions)
-    .leftJoin(categories, eq(categories.id, transactions.categoryId))
-    .where(
-      and(
-        eq(transactions.userId, userId),
-        isNull(transactions.deletedAt),
-        sql`${transactions.status} <> 'void'`,
-        gte(transactions.txnDate, monthStart),
-        lte(transactions.txnDate, monthEnd),
-      ),
-    )
-    .groupBy(categories.type, transactions.direction);
-  let income = 0, spending = 0, investing = 0;
-  for (const r of rows) {
-    const n = Number(r.total);
-    const signed = r.direction === "debit" ? n : -n; // positive = money out
-    if (r.type === "transfer") continue;
-    if (r.type === "investment") investing += signed;
-    else if (r.type === "income") income -= signed;
-    else if (r.type === "expense") spending += signed; // credits in an expense category (cash-count "over") reduce spending
-    else if (r.direction === "credit") income += n;
-    else spending += n;
-  }
-  return { income, spending, investing, net: income - spending - investing };
-}
+export { monthTotals } from "@/lib/insights";

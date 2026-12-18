@@ -30,8 +30,12 @@ export function ActionForm({
       action={(fd) =>
         start(async () => {
           try {
-            await action(fd);
-            setMsg({ ok: true, text: success });
+            const r = (await action(fd)) as { ok?: boolean; error?: string; message?: string } | undefined;
+            if (r && r.ok === false) {
+              setMsg({ ok: false, text: r.error ?? "Something went wrong" });
+              return;
+            }
+            setMsg({ ok: true, text: r?.message ?? success });
             if (resetOnSuccess) ref.current?.reset();
           } catch (e) {
             setMsg({ ok: false, text: (e as Error).message });

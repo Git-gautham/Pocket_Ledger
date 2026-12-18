@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import type { DB } from "./index";
-import { accounts, categories, defaultSettings, ingestionState, parserTemplates, users } from "./schema";
+import { accounts, categories, defaultSettings, ingestionState, parserTemplates, users, people } from "./schema";
 import { SEED_TEMPLATES } from "@/lib/ingest/templates";
 
 type SeedCat = { name: string; type: "expense" | "income" | "investment" | "transfer"; color: string; icon: string; system?: boolean };
@@ -38,9 +38,9 @@ export const SEED_CATEGORIES: SeedCat[] = [
   { name: SYSTEM.CASH_WITHDRAWAL, type: "transfer", color: "#78716c", icon: "banknote", system: true },
   { name: SYSTEM.OWN_TRANSFER, type: "transfer", color: "#78716c", icon: "arrow-left-right", system: true },
   { name: SYSTEM.CASH_UNACCOUNTED, type: "expense", color: "#a8a29e", icon: "circle-help", system: true },
-  { name: SYSTEM.REFUND, type: "income", color: "#4ade80", icon: "undo-2", system: true },
-  { name: SYSTEM.REIMBURSEMENT, type: "income", color: "#2dd4bf", icon: "hand-coins", system: true },
-  { name: SYSTEM.FRIEND_REPAYMENT, type: "income", color: "#67e8f9", icon: "handshake", system: true },
+  { name: SYSTEM.REFUND, type: "transfer", color: "#4ade80", icon: "undo-2", system: true },
+  { name: SYSTEM.REIMBURSEMENT, type: "transfer", color: "#2dd4bf", icon: "hand-coins", system: true },
+  { name: SYSTEM.FRIEND_REPAYMENT, type: "transfer", color: "#67e8f9", icon: "handshake", system: true },
 ];
 
 /** Idempotent: safe to run on every sign-in. Returns the user id. */
@@ -87,6 +87,9 @@ export async function ensureUserSeeded(db: DB, email: string): Promise<string> {
       .where(and(eq(parserTemplates.userId, userId), eq(parserTemplates.name, t.name)));
     if (!exists) await db.insert(parserTemplates).values({ userId, ...t });
   }
+
+  const [person] = await db.select({ id: people.id }).from(people).where(eq(people.userId, userId)).limit(1);
+  if (!person) await db.insert(people).values({ userId, name: "Mom" });
 
   const [ing] = await db.select().from(ingestionState).where(eq(ingestionState.userId, userId));
   if (!ing) await db.insert(ingestionState).values({ userId });

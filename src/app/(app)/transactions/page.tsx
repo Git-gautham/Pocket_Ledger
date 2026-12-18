@@ -29,7 +29,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
     q: sp.q?.slice(0, 80) || undefined,
     category: sp.category && /^[0-9a-f-]{36}$/.test(sp.category) ? sp.category : undefined,
     direction: sp.direction === "debit" || sp.direction === "credit" ? sp.direction : undefined,
-    status: sp.status === "review" ? "review" : undefined,
+    status: sp.status === "review" ? "review" : sp.status === "linkable" ? "linkable" : undefined,
     source: sp.source === "email" || sp.source === "manual" || sp.source === "statement" ? sp.source : undefined,
     from: sp.from && /^\d{4}-\d{2}-\d{2}$/.test(sp.from) ? sp.from : undefined,
     to: sp.to && /^\d{4}-\d{2}-\d{2}$/.test(sp.to) ? sp.to : undefined,
@@ -87,6 +87,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
         <Select name="status" defaultValue={filters.status ?? ""} aria-label="Status">
           <option value="">Any status</option>
           <option value="review">Needs review</option>
+          <option value="linkable">Possible refund or repayment</option>
         </Select>
         <div className="flex gap-2">
           <Button type="submit" className="flex-1">

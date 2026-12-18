@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { createContext, useContext, useEffect, useRef, useState, useTransition } from "react";
-import { FileText, Tag, Trash2, X } from "lucide-react";
-import { deleteTransaction, restoreTransaction, setCategory } from "@/app/(app)/actions";
+import { FileText, HandCoins, Split, Tag, Trash2, X } from "lucide-react";
+import { deleteTransaction, restoreTransaction, setCategory, toggleReimbursable } from "@/app/(app)/actions";
 import { useToast } from "./toast";
 import { cn } from "@/lib/utils";
 
@@ -83,14 +83,33 @@ export function SwipeProvider({ categories, children }: { categories: Cat[]; chi
   );
 }
 
-const ACTIONS_W = 144; // two 72px buttons
+const BTN_W = 72;
 const TRIGGER = 72;
 
 /**
- * A transaction row. On touch: swipe right to pick a category, swipe left to reveal Details and
- * Delete. With a mouse: a Delete button appears on hover or keyboard focus. Delete offers Undo.
+ * A transaction row. On touch: swipe right to pick a category; swipe left for "Reimbursable (Mom)",
+ * Split and Delete on spends, Details and Delete on money in (FR-TXN-6). With a mouse the same
+ * actions appear on hover or keyboard focus. Delete offers Undo.
  */
-export function SwipeRow({ id, title, categoryId, children }: { id: string; title: string; categoryId: string | null; children: React.ReactNode }) {
+export function SwipeRow({
+  id,
+  title,
+  categoryId,
+  direction = "debit",
+  reimbursable = false,
+  person = "Mom",
+  children,
+}: {
+  id: string;
+  title: string;
+  categoryId: string | null;
+  direction?: "debit" | "credit";
+  reimbursable?: boolean;
+  person?: string;
+  children: React.ReactNode;
+}) {
+  const spend = direction === "debit";
+  const ACTIONS_W = BTN_W * (spend ? 3 : 2);
   const { pick } = useContext(SwipeContext);
   const toast = useToast();
   const [dx, setDx] = useState(0);
@@ -113,6 +132,13 @@ export function SwipeRow({ id, title, categoryId, children }: { id: string; titl
       toast(`Deleted ${title}`, { label: "Undo", run: () => restoreTransaction(id) });
     });
 
+  const reimburse = () =>
+    start(async () => {
+      const r = await toggleReimbursable(id);
+      settle(0);
+      toast(r.ok ? (r.message ?? "Saved") : r.error);
+    });
+
   return (
     <li className={cn("group relative overflow-hidden", pending && "opacity-50")}>
       {/* Underlay, uncovered only by a swipe. */}
@@ -120,13 +146,32 @@ export function SwipeRow({ id, title, categoryId, children }: { id: string; titl
         <div className="flex flex-1 items-center gap-2 bg-accent px-4 text-sm font-medium text-accent-fg">
           <Tag className="size-4" aria-hidden /> Category
         </div>
-        <Link
-          href={`/transactions/${id}`}
-          tabIndex={revealed ? 0 : -1}
-          className="flex w-[72px] flex-col items-center justify-center gap-0.5 bg-surface-2 text-xs"
-        >
-          <FileText className="size-4" aria-hidden /> Details
-        </Link>
+        {spend ? (
+          <>
+            <button
+              onClick={reimburse}
+              tabIndex={revealed ? 0 : -1}
+              className="flex w-[72px] flex-col items-center justify-center gap-0.5 bg-accent-soft text-xs font-medium text-fg"
+            >
+              <HandCoins className="size-4" aria-hidden /> {reimbursable ? "Unclaim" : person}
+            </button>
+            <Link
+              href={`/transactions/${id}#split`}
+              tabIndex={revealed ? 0 : -1}
+              className="flex w-[72px] flex-col items-center justify-center gap-0.5 bg-surface-2 text-xs"
+            >
+              <Split className="size-4" aria-hidden /> Split
+            </Link>
+          </>
+        ) : (
+          <Link
+            href={`/transactions/${id}`}
+            tabIndex={revealed ? 0 : -1}
+            className="flex w-[72px] flex-col items-center justify-center gap-0.5 bg-surface-2 text-xs"
+          >
+            <FileText className="size-4" aria-hidden /> Details
+          </Link>
+        )}
         <button
           onClick={remove}
           tabIndex={revealed ? 0 : -1}
@@ -181,6 +226,21 @@ export function SwipeRow({ id, title, categoryId, children }: { id: string; titl
         }}
       >
         {children}
+        {spend && (
+          <button
+            onClick={reimburse}
+            disabled={pending}
+            aria-label={reimbursable ? `Remove ${title} from claims` : `Mark ${title} reimbursable by ${person}`}
+            aria-pressed={reimbursable}
+            title={reimbursable ? "Remove from claims" : `Reimbursable by ${person}`}
+            className={cn(
+              "hidden rounded-lg p-1.5 hover:bg-surface-2 focus-visible:opacity-100 group-hover:opacity-100 sm:inline-flex",
+              reimbursable ? "text-fg opacity-100" : "text-muted opacity-0",
+            )}
+          >
+            <HandCoins className="size-4" aria-hidden />
+          </button>
+        )}
         <button
           onClick={remove}
           disabled={pending}

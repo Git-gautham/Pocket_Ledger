@@ -6,6 +6,7 @@ import { SYSTEM } from "@/db/seed";
 import { normalizeCounterparty } from "@/lib/ingest/text";
 import { cashCountDue } from "@/lib/cash";
 import { storageUsage } from "@/lib/insights";
+import { linkableCondition } from "@/lib/claims";
 
 export type AttentionItem = { key: string; title: string; detail: string; count: number; href: string; tone: "warn" | "danger" | "neutral" };
 
@@ -57,6 +58,20 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
     if (u.n > 0)
       items.push({ key: "uncategorized", title: "Uncategorized", detail: "New payees land here until you pick a category.", count: u.n, href: `/transactions?category=${uncat.id}`, tone: "warn" });
   }
+
+  const [linkable] = await db
+    .select({ n: count() })
+    .from(transactions)
+    .where(and(eq(transactions.userId, userId), isNull(transactions.deletedAt), linkableCondition()));
+  if (linkable.n > 0)
+    items.push({
+      key: "linkable",
+      title: "Possible refunds or repayments",
+      detail: "Money in from someone you paid recently. Link it to that spend so it isn't counted as income.",
+      count: linkable.n,
+      href: "/transactions?status=linkable",
+      tone: "neutral",
+    });
 
   const [rev] = await db
     .select({ n: count() })

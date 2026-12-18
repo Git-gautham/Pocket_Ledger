@@ -1,6 +1,7 @@
 import { and, eq, gte, isNull, lte, sql } from "drizzle-orm";
 import type { DB } from "@/db";
-import { budgets, categories, recurringItems, transactions, type RuleCondition } from "@/db/schema";
+import { budgets, categories, recurringItems, transactions, transactionSplits, type RuleCondition } from "@/db/schema";
+import { spendAdjustments } from "@/lib/claims";
 import { conditionMatches, type TxnFacts } from "@/lib/rules/engine";
 import { normalizeCounterparty } from "@/lib/ingest/text";
 import { todayIst } from "@/lib/dates";
@@ -35,24 +36,63 @@ export function shiftMonth(key: string, delta: number): string {
 /*
  * Spending = expense-category (and uncategorized) debits minus credits in those categories.
  * Transfers are excluded; investments (SIP) are counted separately; income categories never
- * reduce spending. Void and deleted rows are ignored everywhere.
+ * reduce spending. Void and deleted rows are ignored everywhere. A split transaction counts
+ * once per part, in each part's category.
+ *
+ * "Net" (the default, FR-REI-6) also takes off friend repayments and refunds linked to an
+ * expense, and what someone else owes or paid for it. "Gross" leaves those in.
  */
-const live = sql`${transactions.deletedAt} is null and ${transactions.status} <> 'void'`;
-// Matches monthTotals: credits reduce spending only inside expense categories; an uncategorized credit is income.
-const signedOut = sql<string>`sum(case when ${transactions.direction} = 'debit' then ${transactions.amountMinor} when ${categories.type} = 'expense' then -${transactions.amountMinor} else 0 end)`;
+export type Basis = "net" | "gross";
+
+/** One row per transaction, or per split part for split transactions. */
+export function spendLines(db: DB, userId: string, from: string, to: string) {
+  return db
+    .select({
+      direction: transactions.direction,
+      txnDate: transactions.txnDate,
+      categoryId: sql<string | null>`coalesce(${transactionSplits.categoryId}, ${transactions.categoryId})`.as("line_category_id"),
+      amountMinor: sql<string>`coalesce(${transactionSplits.amountMinor}, ${transactions.amountMinor})`.as("line_amount_minor"),
+    })
+    .from(transactions)
+    .leftJoin(transactionSplits, eq(transactionSplits.transactionId, transactions.id))
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        isNull(transactions.deletedAt),
+        sql`${transactions.status} <> 'void'`,
+        gte(transactions.txnDate, from),
+        lte(transactions.txnDate, to),
+      ),
+    )
+    .as("l");
+}
+
+type Lines = ReturnType<typeof spendLines>;
+// Credits reduce spending only inside expense categories; an uncategorized credit is income.
+const signedOut = (l: Lines) =>
+  sql<string>`sum(case when ${l.direction} = 'debit' then ${l.amountMinor} when ${categories.type} = 'expense' then -${l.amountMinor} else 0 end)`;
+
+async function adjustments(db: DB, userId: string, from: string, to: string, basis: Basis) {
+  return basis === "gross" ? [] : spendAdjustments(db, userId, from, to);
+}
 
 export type CategorySpend = { categoryId: string | null; name: string; color: string | null; amountMinor: number };
 
-export async function categorySpend(db: DB, userId: string, from: string, to: string): Promise<CategorySpend[]> {
-  const rows = await db
-    .select({ categoryId: transactions.categoryId, name: categories.name, color: categories.color, type: categories.type, total: signedOut })
-    .from(transactions)
-    .leftJoin(categories, eq(categories.id, transactions.categoryId))
-    .where(and(eq(transactions.userId, userId), live, gte(transactions.txnDate, from), lte(transactions.txnDate, to)))
-    .groupBy(transactions.categoryId, categories.name, categories.color, categories.type);
+export async function categorySpend(db: DB, userId: string, from: string, to: string, basis: Basis = "net"): Promise<CategorySpend[]> {
+  const l = spendLines(db, userId, from, to);
+  const [rows, adj] = await Promise.all([
+    db
+      .select({ categoryId: l.categoryId, name: categories.name, color: categories.color, type: categories.type, total: signedOut(l) })
+      .from(l)
+      .leftJoin(categories, eq(categories.id, l.categoryId))
+      .groupBy(l.categoryId, categories.name, categories.color, categories.type),
+    adjustments(db, userId, from, to, basis),
+  ]);
+  const off = new Map<string | null, number>();
+  for (const a of adj) off.set(a.categoryId, (off.get(a.categoryId) ?? 0) + a.amountMinor);
   return rows
     .filter((r) => r.type === "expense" || r.type == null)
-    .map((r) => ({ categoryId: r.categoryId, name: r.name ?? "Uncategorized", color: r.color, amountMinor: Number(r.total) }))
+    .map((r) => ({ categoryId: r.categoryId, name: r.name ?? "Uncategorized", color: r.color, amountMinor: Number(r.total) - (off.get(r.categoryId) ?? 0) }))
     .filter((r) => r.amountMinor > 0)
     .sort((a, b) => b.amountMinor - a.amountMinor);
 }
@@ -60,29 +100,53 @@ export async function categorySpend(db: DB, userId: string, from: string, to: st
 export type DaySpend = { date: string; spendMinor: number; count: number };
 
 /** Spending per day, zero-filled for every day of the range. */
-export async function dailySpend(db: DB, userId: string, from: string, to: string): Promise<DaySpend[]> {
-  const rows = await db
-    .select({ date: transactions.txnDate, total: signedOut, n: sql<number>`count(*)` })
-    .from(transactions)
-    .leftJoin(categories, eq(categories.id, transactions.categoryId))
-    .where(
-      and(
-        eq(transactions.userId, userId),
-        live,
-        gte(transactions.txnDate, from),
-        lte(transactions.txnDate, to),
-        sql`(${categories.type} = 'expense' or ${categories.type} is null)`,
-      ),
-    )
-    .groupBy(transactions.txnDate);
+export async function dailySpend(db: DB, userId: string, from: string, to: string, basis: Basis = "net"): Promise<DaySpend[]> {
+  const l = spendLines(db, userId, from, to);
+  const [rows, adj] = await Promise.all([
+    db
+      .select({ date: l.txnDate, total: signedOut(l), n: sql<number>`count(*)` })
+      .from(l)
+      .leftJoin(categories, eq(categories.id, l.categoryId))
+      .where(sql`(${categories.type} = 'expense' or ${categories.type} is null)`)
+      .groupBy(l.txnDate),
+    adjustments(db, userId, from, to, basis),
+  ]);
   const byDate = new Map(rows.map((r) => [r.date, { spend: Number(r.total), n: Number(r.n) }]));
+  const off = new Map<string, number>();
+  for (const a of adj) off.set(a.date, (off.get(a.date) ?? 0) + a.amountMinor);
   const out: DaySpend[] = [];
   for (let d = new Date(`${from}T00:00:00Z`); d <= new Date(`${to}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 1)) {
     const key = d.toISOString().slice(0, 10);
     const v = byDate.get(key);
-    out.push({ date: key, spendMinor: Math.max(0, v?.spend ?? 0), count: v?.n ?? 0 });
+    out.push({ date: key, spendMinor: Math.max(0, (v?.spend ?? 0) - (off.get(key) ?? 0)), count: v?.n ?? 0 });
   }
   return out;
+}
+
+/** Income, spending, SIP and net savings for a range. Transfers (incl. settlements) are excluded. */
+export async function monthTotals(db: DB, userId: string, from: string, to: string, basis: Basis = "net") {
+  const l = spendLines(db, userId, from, to);
+  const [rows, adj] = await Promise.all([
+    db
+      .select({ type: categories.type, direction: l.direction, total: sql<string>`coalesce(sum(${l.amountMinor}), 0)` })
+      .from(l)
+      .leftJoin(categories, eq(categories.id, l.categoryId))
+      .groupBy(categories.type, l.direction),
+    adjustments(db, userId, from, to, basis),
+  ]);
+  let income = 0, spending = 0, investing = 0;
+  for (const r of rows) {
+    const n = Number(r.total);
+    const signed = r.direction === "debit" ? n : -n; // positive = money out
+    if (r.type === "transfer") continue;
+    if (r.type === "investment") investing += signed;
+    else if (r.type === "income") income -= signed;
+    else if (r.type === "expense") spending += signed; // credits in an expense category (cash-count "over") reduce spending
+    else if (r.direction === "credit") income += n;
+    else spending += n;
+  }
+  spending -= adj.reduce((s, a) => s + a.amountMinor, 0);
+  return { income, spending, investing, net: income - spending - investing };
 }
 
 /** Transaction counts per day (all kinds), for the calendar's "n entries" hint. */
@@ -90,27 +154,30 @@ export async function dailyCounts(db: DB, userId: string, from: string, to: stri
   const rows = await db
     .select({ date: transactions.txnDate, n: sql<number>`count(*)` })
     .from(transactions)
-    .where(and(eq(transactions.userId, userId), live, gte(transactions.txnDate, from), lte(transactions.txnDate, to)))
+    .where(and(eq(transactions.userId, userId), isNull(transactions.deletedAt), sql`${transactions.status} <> 'void'`, gte(transactions.txnDate, from), lte(transactions.txnDate, to)))
     .groupBy(transactions.txnDate);
   return new Map(rows.map((r) => [r.date, Number(r.n)]));
 }
 
 /** Category spend for each of the last `n` months ending at `endKey`. */
-export async function monthlyCategoryTrend(db: DB, userId: string, endKey: string, n = 6) {
+export async function monthlyCategoryTrend(db: DB, userId: string, endKey: string, n = 6, basis: Basis = "net") {
   const months = Array.from({ length: n }, (_, i) => monthOf(shiftMonth(endKey, i - (n - 1))));
-  const rows = await db
-    .select({
-      month: sql<string>`to_char(${transactions.txnDate}, 'YYYY-MM')`,
-      categoryId: transactions.categoryId,
-      name: categories.name,
-      color: categories.color,
-      type: categories.type,
-      total: signedOut,
-    })
-    .from(transactions)
-    .leftJoin(categories, eq(categories.id, transactions.categoryId))
-    .where(and(eq(transactions.userId, userId), live, gte(transactions.txnDate, months[0].start), lte(transactions.txnDate, months[n - 1].end)))
-    .groupBy(sql`to_char(${transactions.txnDate}, 'YYYY-MM')`, transactions.categoryId, categories.name, categories.color, categories.type);
+  const from = months[0].start, to = months[n - 1].end;
+  const l = spendLines(db, userId, from, to);
+  const monthExpr = sql<string>`to_char(${l.txnDate}, 'YYYY-MM')`;
+  const [rows, adj] = await Promise.all([
+    db
+      .select({ month: monthExpr, categoryId: l.categoryId, name: categories.name, color: categories.color, type: categories.type, total: signedOut(l) })
+      .from(l)
+      .leftJoin(categories, eq(categories.id, l.categoryId))
+      .groupBy(monthExpr, l.categoryId, categories.name, categories.color, categories.type),
+    adjustments(db, userId, from, to, basis),
+  ]);
+  const off = new Map<string, number>();
+  for (const a of adj) {
+    const k = `${a.date.slice(0, 7)}|${a.categoryId ?? "none"}`;
+    off.set(k, (off.get(k) ?? 0) + a.amountMinor);
+  }
   const series = new Map<string, { categoryId: string | null; name: string; color: string | null; values: number[]; total: number }>();
   for (const r of rows) {
     if (!(r.type === "expense" || r.type == null)) continue;
@@ -118,7 +185,7 @@ export async function monthlyCategoryTrend(db: DB, userId: string, endKey: strin
     const s = series.get(key) ?? { categoryId: r.categoryId, name: r.name ?? "Uncategorized", color: r.color, values: Array(n).fill(0), total: 0 };
     const idx = months.findIndex((m) => m.key === r.month);
     if (idx >= 0) {
-      const v = Math.max(0, Number(r.total));
+      const v = Math.max(0, Number(r.total) - (off.get(`${r.month}|${key}`) ?? 0));
       s.values[idx] += v;
       s.total += v;
     }

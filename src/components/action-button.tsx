@@ -27,7 +27,10 @@ export function ActionButton({
           start(async () => {
             try {
               const r = await action();
-              setMsg(render ? render(r) : null);
+              if (r && typeof r === "object" && "ok" in r) {
+                const res = r as { ok: boolean; error?: string; message?: string };
+                setMsg(res.ok ? (render ? render(r) : (res.message ?? null)) : (res.error ?? "Something went wrong"));
+              } else setMsg(render ? render(r) : null);
             } catch (e) {
               setMsg((e as Error).message);
             }

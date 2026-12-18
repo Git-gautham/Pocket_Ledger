@@ -9,6 +9,9 @@ import {
   auditLog,
   budgets,
   categories,
+  claimItems,
+  claims,
+  people,
   recurringItems,
   parserTemplates,
   ruleApplyBatches,
@@ -22,13 +25,25 @@ import {
 } from "@/db/schema";
 import { requireUser } from "@/lib/session";
 import { decrypt } from "@/lib/crypto";
-import { tryParsePaise } from "@/lib/money";
+import { formatPaise, tryParsePaise } from "@/lib/money";
 import { parseAlert } from "@/lib/ingest/parse";
 import { normalizeBody } from "@/lib/ingest/text";
 import { reparseFailed } from "@/lib/ingest/service";
 import { ruleMatches, specificityScore, type RuleLike, type TxnFacts } from "@/lib/rules/engine";
 import type { DB } from "@/db";
 import { recordCashCount } from "@/lib/cash";
+import {
+  ClaimError,
+  linkCredit,
+  listPeople,
+  markReimbursable,
+  saveSplits,
+  settleWithCredit,
+  undoSettlement,
+  unlinkCredit,
+  unmarkReimbursable,
+  writeOffItem,
+} from "@/lib/claims";
 
 const uuid = z.string().uuid();
 
@@ -168,6 +183,7 @@ const ruleInput = z.object({
     addTags: z.array(z.string().max(30)).max(10).optional(),
     counterpartyDisplayName: z.string().max(80).optional(),
     markTransfer: z.boolean().optional(),
+    reimbursablePersonId: uuid.optional(),
   }),
 });
 export type RuleInput = z.infer<typeof ruleInput>;
@@ -539,4 +555,150 @@ export async function deleteRecurring(id: string) {
   const { db, user } = await requireUser();
   await db.delete(recurringItems).where(and(eq(recurringItems.id, uuid.parse(id)), eq(recurringItems.userId, user.id)));
   refresh();
+}
+
+/* ── Claims, repayments, refunds, splits (M4, spec 5.7) ───────────────── */
+
+type Result = { ok: true; message?: string } | { ok: false; error: string };
+
+/** Expected problems come back as a message (production hides thrown messages). */
+async function attempt(fn: () => Promise<string | void>): Promise<Result> {
+  try {
+    const message = await fn();
+    refresh();
+    return { ok: true, message: message || undefined };
+  } catch (e) {
+    if (e instanceof ClaimError) return { ok: false, error: e.message };
+    if (e instanceof z.ZodError) return { ok: false, error: "Some of that doesn't look right" };
+    throw e;
+  }
+}
+
+export async function setReimbursable(txnId: string, personId: string | null, amount?: string): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(txnId);
+  return attempt(async () => {
+    if (!personId) return void (await unmarkReimbursable(db, user.id, txnId));
+    const ppl = await listPeople(db, user.id);
+    const person = ppl.find((p) => p.id === personId) ?? ppl[0];
+    let minor: number | undefined;
+    if (amount && amount.trim()) {
+      const v = tryParsePaise(amount);
+      if (v === null) throw new ClaimError("Amount must be like 100 or 100.50");
+      minor = v;
+    }
+    await markReimbursable(db, user.id, txnId, person.id, minor);
+    return `Added to ${person.name}'s claims`;
+  });
+}
+
+/** Swipe / hover shortcut: toggle "Reimbursable (first person, usually Mom)". */
+export async function toggleReimbursable(txnId: string): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(txnId);
+  const [item] = await db.select({ id: claimItems.id }).from(claimItems).where(and(eq(claimItems.userId, user.id), eq(claimItems.transactionId, txnId)));
+  if (item) return attempt(async () => (await unmarkReimbursable(db, user.id, txnId), "Removed from claims"));
+  const [first] = await listPeople(db, user.id);
+  return setReimbursable(txnId, first.id);
+}
+
+export async function writeOffClaim(itemId: string, undo = false): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(itemId);
+  return attempt(async () => (await writeOffItem(db, user.id, itemId, undo), undo ? "Back on the claim" : "Written off"));
+}
+
+export async function settleClaim(formData: FormData): Promise<Result> {
+  const { db, user } = await requireUser();
+  const creditId = uuid.parse(formData.get("creditId"));
+  const personId = uuid.parse(formData.get("personId"));
+  const mode = formData.get("mode") === "manual" ? "manual" : "auto";
+  return attempt(async () => {
+    let manual: { itemId: string; amountMinor: number }[] | undefined;
+    if (mode === "manual") {
+      manual = [];
+      for (const [k, v] of formData.entries()) {
+        if (!k.startsWith("alloc_") || typeof v !== "string" || !v.trim()) continue;
+        const amt = tryParsePaise(v);
+        if (amt === null) throw new ClaimError(`"${v}" isn't an amount`);
+        manual.push({ itemId: uuid.parse(k.slice(6)), amountMinor: amt });
+      }
+      if (!manual.some((m) => m.amountMinor > 0)) throw new ClaimError("Enter an amount against at least one item");
+    }
+    const r = await settleWithCredit(db, user.id, creditId, personId, manual);
+    const used = r.allocations.length;
+    return `Settled ${used} item${used === 1 ? "" : "s"}${r.excessMinor > 0 ? `; ${formatPaise(r.excessMinor)} left unallocated` : ""}`;
+  });
+}
+
+export async function undoClaimSettlement(creditId: string): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(creditId);
+  return attempt(async () => (await undoSettlement(db, user.id, creditId), "Settlement undone"));
+}
+
+export async function linkToExpense(formData: FormData): Promise<Result> {
+  const { db, user } = await requireUser();
+  const creditId = uuid.parse(formData.get("creditId"));
+  const expenseId = uuid.parse(formData.get("expenseId"));
+  const kind = formData.get("kind") === "refund" ? "refund" : "repayment";
+  const amountRaw = String(formData.get("amount") ?? "").trim();
+  return attempt(async () => {
+    let amount: number | null = null;
+    if (amountRaw) {
+      amount = tryParsePaise(amountRaw);
+      if (amount === null) throw new ClaimError("Amount must be like 300 or 300.50");
+    }
+    const used = await linkCredit(db, user.id, creditId, expenseId, amount, kind);
+    return `Linked ${formatPaise(used)} as a ${kind}`;
+  });
+}
+
+export async function unlinkFromExpense(linkId: string): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(linkId);
+  return attempt(async () => (await unlinkCredit(db, user.id, linkId), "Unlinked"));
+}
+
+export async function saveSplit(txnId: string, parts: { categoryId: string; amount: string; note?: string }[]): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(txnId);
+  return attempt(async () => {
+    const clean = parts.map((p) => {
+      const amt = p.amount.trim() ? tryParsePaise(p.amount) : 0;
+      if (amt === null) throw new ClaimError(`"${p.amount}" isn't an amount`);
+      return { categoryId: p.categoryId, amountMinor: amt, note: p.note?.slice(0, 80) };
+    });
+    await saveSplits(db, user.id, txnId, clean);
+    return clean.filter((c) => c.amountMinor > 0).length ? "Split saved" : "Split removed";
+  });
+}
+
+export async function addPerson(formData: FormData): Promise<Result> {
+  const { db, user } = await requireUser();
+  const name = String(formData.get("name") ?? "").trim().slice(0, 40);
+  return attempt(async () => {
+    if (!name) throw new ClaimError("Enter a name");
+    const ppl = await listPeople(db, user.id);
+    if (ppl.some((p) => p.name.toLowerCase() === name.toLowerCase())) throw new ClaimError(`${name} is already on the list`);
+    await db.insert(people).values({ userId: user.id, name });
+    return `Added ${name}`;
+  });
+}
+
+export async function removePerson(personId: string): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(personId);
+  return attempt(async () => {
+    const ppl = await listPeople(db, user.id);
+    if (ppl.length <= 1) throw new ClaimError("Keep at least one person");
+    const [c] = await db.select({ id: claims.id }).from(claims).where(and(eq(claims.userId, user.id), eq(claims.personId, personId)));
+    if (c) {
+      const [any] = await db.select({ id: claimItems.id }).from(claimItems).where(eq(claimItems.claimId, c.id)).limit(1);
+      if (any) throw new ClaimError("This person has claim history; it can't be removed");
+      await db.delete(claims).where(eq(claims.id, c.id));
+    }
+    await db.delete(people).where(and(eq(people.id, personId), eq(people.userId, user.id)));
+    return "Removed";
+  });
 }

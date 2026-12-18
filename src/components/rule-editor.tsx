@@ -28,7 +28,7 @@ const toMinutes = (s: string) => {
   return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
 };
 
-function toInput(name: string, matchMode: "ALL" | "ANY", rows: Row[], categoryId: string, tags: string): RuleInput | string {
+function toInput(name: string, matchMode: "ALL" | "ANY", rows: Row[], categoryId: string, tags: string, personId = ""): RuleInput | string {
   const conditions: RuleInput["conditions"] = [];
   for (const r of rows) {
     const def = FIELDS.find((f) => f.value === r.field)!;
@@ -58,10 +58,11 @@ function toInput(name: string, matchMode: "ALL" | "ANY", rows: Row[], categoryId
   if (!name.trim()) return "Give the rule a name";
   if (!categoryId) return "Pick a category";
   const addTags = tags.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean);
-  return { name, matchMode, conditions, actions: { categoryId, addTags: addTags.length ? addTags : undefined } };
+  return { name, matchMode, conditions, actions: { categoryId, addTags: addTags.length ? addTags : undefined, reimbursablePersonId: personId || undefined } };
 }
 
-export function RuleEditor({ categories }: { categories: Pick<Category, "id" | "name" | "type">[] }) {
+export function RuleEditor({ categories, people = [] }: { categories: Pick<Category, "id" | "name" | "type">[]; people?: { id: string; name: string }[] }) {
+  const [personId, setPersonId] = useState("");
   const [name, setName] = useState("");
   const [matchMode, setMatchMode] = useState<"ALL" | "ANY">("ALL");
   const [rows, setRows] = useState<Row[]>([{ field: "name", op: "contains", value: "", value2: "" }]);
@@ -78,7 +79,7 @@ export function RuleEditor({ categories }: { categories: Pick<Category, "id" | "
   };
 
   const run = (fn: (input: RuleInput) => Promise<void>) => {
-    const input = toInput(name, matchMode, rows, categoryId, tags);
+    const input = toInput(name, matchMode, rows, categoryId, tags, personId);
     if (typeof input === "string") return setMsg(input);
     setMsg(null);
     setNote(null);
@@ -172,6 +173,18 @@ export function RuleEditor({ categories }: { categories: Pick<Category, "id" | "
           <Field label="And add tags" hint="Optional, comma separated">
             <Input value={tags} onChange={(e) => setTags(e.target.value)} />
           </Field>
+          {people.length > 0 && (
+            <Field label="And mark reimbursable by" hint="Optional. Spends only; adds them to that person's claims.">
+              <Select value={personId} onChange={(e) => setPersonId(e.target.value)}>
+                <option value="">Nobody</option>
+                {people.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
         </div>
 
         {msg && (
