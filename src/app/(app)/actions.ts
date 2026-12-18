@@ -7,7 +7,12 @@ import { z } from "zod";
 import {
   accounts,
   auditLog,
+  budgets,
   categories,
+  claimItems,
+  claims,
+  people,
+  recurringItems,
   parserTemplates,
   ruleApplyBatches,
   rules,
@@ -20,12 +25,25 @@ import {
 } from "@/db/schema";
 import { requireUser } from "@/lib/session";
 import { decrypt } from "@/lib/crypto";
-import { tryParsePaise } from "@/lib/money";
+import { formatPaise, tryParsePaise } from "@/lib/money";
 import { parseAlert } from "@/lib/ingest/parse";
 import { normalizeBody } from "@/lib/ingest/text";
 import { reparseFailed } from "@/lib/ingest/service";
 import { ruleMatches, specificityScore, type RuleLike, type TxnFacts } from "@/lib/rules/engine";
 import type { DB } from "@/db";
+import { recordCashCount } from "@/lib/cash";
+import {
+  ClaimError,
+  linkCredit,
+  listPeople,
+  markReimbursable,
+  saveSplits,
+  settleWithCredit,
+  undoSettlement,
+  unlinkCredit,
+  unmarkReimbursable,
+  writeOffItem,
+} from "@/lib/claims";
 
 const uuid = z.string().uuid();
 
@@ -82,11 +100,33 @@ export async function updateTransaction(formData: FormData) {
       edited.add("tags");
     }
   }
+  // Amount and time are editable only on manual entries; bank amounts change through the statement audit.
+  if (t.source === "manual" && !t.transferGroupId) {
+    const amount = formData.get("amount");
+    if (typeof amount === "string" && amount.trim()) {
+      const v = tryParsePaise(amount);
+      if (v === null) throw new Error("Amount must be like 120 or 120.50");
+      if (v !== t.amountMinor) {
+        patch.amountMinor = v;
+        edited.add("amount");
+      }
+    }
+    const when = formData.get("occurredAt");
+    if (typeof when === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(when)) {
+      const at = new Date(`${when}:00+05:30`);
+      if (at.getTime() !== t.occurredAt.getTime() && !Number.isNaN(at.getTime())) {
+        patch.occurredAt = at;
+        patch.txnDate = when.slice(0, 10);
+        patch.timeEstimated = false;
+        edited.add("date");
+      }
+    }
+  }
   if (Object.keys(patch).length === 0) return;
   patch.userEditedFields = [...edited];
   patch.updatedAt = new Date();
   await db.update(transactions).set(patch).where(eq(transactions.id, id));
-  await audit(db, user.id, "transaction", id, "edited", { categoryId: t.categoryId, note: t.note, tags: t.tags }, patch);
+  await audit(db, user.id, "transaction", id, "edited", { categoryId: t.categoryId, note: t.note, tags: t.tags, amountMinor: t.amountMinor, occurredAt: t.occurredAt }, patch);
   refresh();
 }
 
@@ -143,6 +183,7 @@ const ruleInput = z.object({
     addTags: z.array(z.string().max(30)).max(10).optional(),
     counterpartyDisplayName: z.string().max(80).optional(),
     markTransfer: z.boolean().optional(),
+    reimbursablePersonId: uuid.optional(),
   }),
 });
 export type RuleInput = z.infer<typeof ruleInput>;
@@ -426,4 +467,238 @@ export async function saveTemplate(input: { id: string; subjectPattern: string; 
     .where(eq(parserTemplates.id, t.id));
   await audit(db, user.id, "parser_template", t.id, "updated", { bodyPattern: t.bodyPattern }, { bodyPattern: input.bodyPattern });
   refresh();
+}
+
+/* ── Cash ─────────────────────────────────────────────────────────────── */
+
+/** Weekly cash count (FR-CSH-4.3): books the gap as Cash: Unaccounted. */
+export async function countCash(formData: FormData) {
+  const { db, user } = await requireUser();
+  const raw = String(formData.get("counted") ?? "").trim();
+  const counted = raw === "0" || raw === "0.00" ? 0 : tryParsePaise(raw);
+  if (counted === null) throw new Error("Enter the cash you have, like 450 or 450.50");
+  const out = await recordCashCount(db, user.id, counted);
+  refresh();
+  return { adjustment: out.adjustment };
+}
+
+/* ── Budgets (5.9) ────────────────────────────────────────────────────── */
+
+/** Form fields: budget_<categoryId> and budget_all, in rupees. Blank or 0 removes the budget. */
+export async function saveBudgets(formData: FormData) {
+  const { db, user } = await requireUser();
+  const cats = await db.select({ id: categories.id }).from(categories).where(eq(categories.userId, user.id));
+  const valid = new Set(cats.map((c) => c.id));
+  const wanted: { categoryId: string | null; amountMinor: number }[] = [];
+  for (const [k, v] of formData.entries()) {
+    if (!k.startsWith("budget_") || typeof v !== "string") continue;
+    const key = k.slice("budget_".length);
+    const categoryId = key === "all" ? null : key;
+    if (categoryId && !valid.has(categoryId)) continue;
+    const trimmed = v.trim();
+    if (!trimmed || trimmed === "0") continue;
+    const amt = tryParsePaise(trimmed);
+    if (amt === null) throw new Error(`"${trimmed}" isn't an amount`);
+    wanted.push({ categoryId, amountMinor: amt });
+  }
+  await db.transaction(async (tx) => {
+    await tx.delete(budgets).where(eq(budgets.userId, user.id));
+    if (wanted.length) await tx.insert(budgets).values(wanted.map((w) => ({ userId: user.id, ...w })));
+  });
+  await audit(db, user.id, "user", user.id, "budgets_saved", null, { count: wanted.length });
+  refresh();
+}
+
+/* ── Recurring (5.8) ──────────────────────────────────────────────────── */
+
+export async function saveRecurring(formData: FormData) {
+  const { db, user } = await requireUser();
+  const data = z
+    .object({
+      name: z.string().trim().min(1).max(60),
+      amount: z.string(),
+      tolerance: z.string(),
+      dayOfMonth: z.coerce.number().int().min(1).max(31),
+      dayTolerance: z.coerce.number().int().min(0).max(10),
+      categoryId: z.string().uuid().or(z.literal("")),
+      payee: z.string().trim().max(80),
+    })
+    .parse({
+      name: formData.get("name"),
+      amount: formData.get("amount") ?? "",
+      tolerance: formData.get("tolerance") ?? "0",
+      dayOfMonth: formData.get("dayOfMonth"),
+      dayTolerance: formData.get("dayTolerance") ?? 3,
+      categoryId: formData.get("categoryId") ?? "",
+      payee: formData.get("payee") ?? "",
+    });
+  const expected = tryParsePaise(data.amount);
+  if (expected === null) throw new Error("Expected amount must be like 100 or 100.50");
+  const tol = data.tolerance.trim() === "" || data.tolerance.trim() === "0" ? 0 : tryParsePaise(data.tolerance);
+  if (tol === null) throw new Error("Tolerance must be an amount");
+  if (!data.payee && !data.categoryId) throw new Error("Give a payee name or a category so it can be matched");
+  const matcher: RuleCondition[] = data.payee ? [{ field: "name", op: "contains", value: data.payee }] : [];
+  await db.insert(recurringItems).values({
+    userId: user.id,
+    name: data.name,
+    expectedAmountMinor: expected,
+    amountTolerance: tol,
+    dayOfMonth: data.dayOfMonth,
+    dayTolerance: data.dayTolerance,
+    categoryId: data.categoryId || null,
+    matcher,
+  });
+  refresh();
+}
+
+export async function deleteRecurring(id: string) {
+  const { db, user } = await requireUser();
+  await db.delete(recurringItems).where(and(eq(recurringItems.id, uuid.parse(id)), eq(recurringItems.userId, user.id)));
+  refresh();
+}
+
+/* ── Claims, repayments, refunds, splits (M4, spec 5.7) ───────────────── */
+
+type Result = { ok: true; message?: string } | { ok: false; error: string };
+
+/** Expected problems come back as a message (production hides thrown messages). */
+async function attempt(fn: () => Promise<string | void>): Promise<Result> {
+  try {
+    const message = await fn();
+    refresh();
+    return { ok: true, message: message || undefined };
+  } catch (e) {
+    if (e instanceof ClaimError) return { ok: false, error: e.message };
+    if (e instanceof z.ZodError) return { ok: false, error: "Some of that doesn't look right" };
+    throw e;
+  }
+}
+
+export async function setReimbursable(txnId: string, personId: string | null, amount?: string): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(txnId);
+  return attempt(async () => {
+    if (!personId) return void (await unmarkReimbursable(db, user.id, txnId));
+    const ppl = await listPeople(db, user.id);
+    const person = ppl.find((p) => p.id === personId) ?? ppl[0];
+    let minor: number | undefined;
+    if (amount && amount.trim()) {
+      const v = tryParsePaise(amount);
+      if (v === null) throw new ClaimError("Amount must be like 100 or 100.50");
+      minor = v;
+    }
+    await markReimbursable(db, user.id, txnId, person.id, minor);
+    return `Added to ${person.name}'s claims`;
+  });
+}
+
+/** Swipe / hover shortcut: toggle "Reimbursable (first person, usually Mom)". */
+export async function toggleReimbursable(txnId: string): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(txnId);
+  const [item] = await db.select({ id: claimItems.id }).from(claimItems).where(and(eq(claimItems.userId, user.id), eq(claimItems.transactionId, txnId)));
+  if (item) return attempt(async () => (await unmarkReimbursable(db, user.id, txnId), "Removed from claims"));
+  const [first] = await listPeople(db, user.id);
+  return setReimbursable(txnId, first.id);
+}
+
+export async function writeOffClaim(itemId: string, undo = false): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(itemId);
+  return attempt(async () => (await writeOffItem(db, user.id, itemId, undo), undo ? "Back on the claim" : "Written off"));
+}
+
+export async function settleClaim(formData: FormData): Promise<Result> {
+  const { db, user } = await requireUser();
+  const creditId = uuid.parse(formData.get("creditId"));
+  const personId = uuid.parse(formData.get("personId"));
+  const mode = formData.get("mode") === "manual" ? "manual" : "auto";
+  return attempt(async () => {
+    let manual: { itemId: string; amountMinor: number }[] | undefined;
+    if (mode === "manual") {
+      manual = [];
+      for (const [k, v] of formData.entries()) {
+        if (!k.startsWith("alloc_") || typeof v !== "string" || !v.trim()) continue;
+        const amt = tryParsePaise(v);
+        if (amt === null) throw new ClaimError(`"${v}" isn't an amount`);
+        manual.push({ itemId: uuid.parse(k.slice(6)), amountMinor: amt });
+      }
+      if (!manual.some((m) => m.amountMinor > 0)) throw new ClaimError("Enter an amount against at least one item");
+    }
+    const r = await settleWithCredit(db, user.id, creditId, personId, manual);
+    const used = r.allocations.length;
+    return `Settled ${used} item${used === 1 ? "" : "s"}${r.excessMinor > 0 ? `; ${formatPaise(r.excessMinor)} left unallocated` : ""}`;
+  });
+}
+
+export async function undoClaimSettlement(creditId: string): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(creditId);
+  return attempt(async () => (await undoSettlement(db, user.id, creditId), "Settlement undone"));
+}
+
+export async function linkToExpense(formData: FormData): Promise<Result> {
+  const { db, user } = await requireUser();
+  const creditId = uuid.parse(formData.get("creditId"));
+  const expenseId = uuid.parse(formData.get("expenseId"));
+  const kind = formData.get("kind") === "refund" ? "refund" : "repayment";
+  const amountRaw = String(formData.get("amount") ?? "").trim();
+  return attempt(async () => {
+    let amount: number | null = null;
+    if (amountRaw) {
+      amount = tryParsePaise(amountRaw);
+      if (amount === null) throw new ClaimError("Amount must be like 300 or 300.50");
+    }
+    const used = await linkCredit(db, user.id, creditId, expenseId, amount, kind);
+    return `Linked ${formatPaise(used)} as a ${kind}`;
+  });
+}
+
+export async function unlinkFromExpense(linkId: string): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(linkId);
+  return attempt(async () => (await unlinkCredit(db, user.id, linkId), "Unlinked"));
+}
+
+export async function saveSplit(txnId: string, parts: { categoryId: string; amount: string; note?: string }[]): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(txnId);
+  return attempt(async () => {
+    const clean = parts.map((p) => {
+      const amt = p.amount.trim() ? tryParsePaise(p.amount) : 0;
+      if (amt === null) throw new ClaimError(`"${p.amount}" isn't an amount`);
+      return { categoryId: p.categoryId, amountMinor: amt, note: p.note?.slice(0, 80) };
+    });
+    await saveSplits(db, user.id, txnId, clean);
+    return clean.filter((c) => c.amountMinor > 0).length ? "Split saved" : "Split removed";
+  });
+}
+
+export async function addPerson(formData: FormData): Promise<Result> {
+  const { db, user } = await requireUser();
+  const name = String(formData.get("name") ?? "").trim().slice(0, 40);
+  return attempt(async () => {
+    if (!name) throw new ClaimError("Enter a name");
+    const ppl = await listPeople(db, user.id);
+    if (ppl.some((p) => p.name.toLowerCase() === name.toLowerCase())) throw new ClaimError(`${name} is already on the list`);
+    await db.insert(people).values({ userId: user.id, name });
+    return `Added ${name}`;
+  });
+}
+
+export async function removePerson(personId: string): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(personId);
+  return attempt(async () => {
+    const ppl = await listPeople(db, user.id);
+    if (ppl.length <= 1) throw new ClaimError("Keep at least one person");
+    const [c] = await db.select({ id: claims.id }).from(claims).where(and(eq(claims.userId, user.id), eq(claims.personId, personId)));
+    if (c) {
+      const [any] = await db.select({ id: claimItems.id }).from(claimItems).where(eq(claimItems.claimId, c.id)).limit(1);
+      if (any) throw new ClaimError("This person has claim history; it can't be removed");
+      await db.delete(claims).where(eq(claims.id, c.id));
+    }
+    await db.delete(people).where(and(eq(people.id, personId), eq(people.userId, user.id)));
+    return "Removed";
+  });
 }

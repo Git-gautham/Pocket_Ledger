@@ -33,7 +33,7 @@ export default async function AttentionPage() {
           .filter((i) => i.key !== "failed" && i.key !== "suggest")
           .map((i) => (
             <Card key={i.key} className="flex items-center gap-3">
-              <Badge tone={i.tone === "neutral" ? "accent" : i.tone}>{i.key === "no-alerts" || i.key === "gmail-code" ? "!" : i.count}</Badge>
+              <Badge tone={i.tone === "neutral" ? "accent" : i.tone}>{["no-alerts", "gmail-code", "cash-count", "storage"].includes(i.key) ? "!" : i.count}</Badge>
               <div className="flex-1">
                 <p className="font-medium">{i.title}</p>
                 <p className="text-sm text-muted">{i.detail}</p>

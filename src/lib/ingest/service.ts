@@ -17,6 +17,7 @@ import {
 import { SYSTEM } from "@/db/seed";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { evaluateRules, type RuleLike } from "@/lib/rules/engine";
+import { markReimbursable } from "@/lib/claims";
 import { BANK_SENDER, extractGmailConfirmation, parseMime } from "./mime";
 import { parseAlert, type ParsedTransaction } from "./parse";
 import { normalizeBody, normalizeCounterparty } from "./text";
@@ -309,6 +310,15 @@ export async function recordParsed(
     }
     return t.id;
   });
+
+  // A rule can mark spends as reimbursable by someone (FR-RUL-3, FR-REI-1).
+  if (outcome.reimbursablePersonId && p.direction === "debit" && !isAtm) {
+    try {
+      await markReimbursable(db, userId, txnId, outcome.reimbursablePersonId);
+    } catch {
+      // The person was removed since the rule was written; the transaction still stands.
+    }
+  }
 
   return { status: "parsed", sourceEmailId, transactionId: txnId, possibleDuplicate };
 }

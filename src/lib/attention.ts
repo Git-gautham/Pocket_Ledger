@@ -4,6 +4,9 @@ import type { DB } from "@/db";
 import { categories, ingestionState, rules, sourceEmails, transactions, type User } from "@/db/schema";
 import { SYSTEM } from "@/db/seed";
 import { normalizeCounterparty } from "@/lib/ingest/text";
+import { cashCountDue } from "@/lib/cash";
+import { storageUsage } from "@/lib/insights";
+import { linkableCondition } from "@/lib/claims";
 
 export type AttentionItem = { key: string; title: string; detail: string; count: number; href: string; tone: "warn" | "danger" | "neutral" };
 
@@ -56,6 +59,20 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
       items.push({ key: "uncategorized", title: "Uncategorized", detail: "New payees land here until you pick a category.", count: u.n, href: `/transactions?category=${uncat.id}`, tone: "warn" });
   }
 
+  const [linkable] = await db
+    .select({ n: count() })
+    .from(transactions)
+    .where(and(eq(transactions.userId, userId), isNull(transactions.deletedAt), linkableCondition()));
+  if (linkable.n > 0)
+    items.push({
+      key: "linkable",
+      title: "Possible refunds or repayments",
+      detail: "Money in from someone you paid recently. Link it to that spend so it isn't counted as income.",
+      count: linkable.n,
+      href: "/transactions?status=linkable",
+      tone: "neutral",
+    });
+
   const [rev] = await db
     .select({ n: count() })
     .from(transactions)
@@ -85,6 +102,30 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
       items.push({ key: "no-alerts", title: `No alerts for ${days} days`, detail: "Forwarding may have stopped. Check your Gmail filter.", count: days, href: "/settings#ingestion", tone: "warn" });
     }
   }
+  const cc = await cashCountDue(db, userId);
+  if (cc.due) {
+    items.push({
+      key: "cash-count",
+      title: "Count your cash",
+      detail: cc.days == null ? "You haven't counted your cash yet. It takes 10 seconds." : `Last counted ${cc.days} days ago.`,
+      count: 1,
+      href: "/cash#count",
+      tone: "neutral",
+    });
+  }
+
+  const storage = await storageUsage(db);
+  if (storage && storage.ratio >= 0.8) {
+    items.push({
+      key: "storage",
+      title: `Database ${Math.round(storage.ratio * 100)}% full`,
+      detail: "The free plan stops saving new data at 1 GB. Export a backup and shorten email retention in Settings.",
+      count: 1,
+      href: "/settings",
+      tone: "danger",
+    });
+  }
+
   if (ing?.gmailConfirmationCode && ing.gmailConfirmationAt && Date.now() - ing.gmailConfirmationAt.getTime() < 7 * 86_400_000) {
     items.push({ key: "gmail-code", title: "Gmail forwarding code received", detail: `Code ${ing.gmailConfirmationCode}. Enter it in Gmail to finish setup.`, count: 1, href: "/settings#ingestion", tone: "neutral" });
   }
@@ -92,5 +133,5 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
 }
 
 export function attentionTotal(items: AttentionItem[]) {
-  return items.filter((i) => i.key !== "gmail-code").reduce((s, i) => s + (i.key === "no-alerts" ? 1 : i.count), 0);
+  return items.filter((i) => i.key !== "gmail-code").reduce((s, i) => s + (i.key === "no-alerts" || i.key === "cash-count" || i.key === "storage" ? 1 : i.count), 0);
 }

@@ -11,8 +11,11 @@ The full specification is in [SPEC.md](SPEC.md).
 |---|---|---|
 | M0 | Scaffold, Google sign-in + PIN lock, schema, design system, PWA shell, theme | Done |
 | M1 | Email logging: signed intake, Canara templates T1/T2, test console, Needs attention, feed + detail, categories, rules engine, tracking start date | Done |
-| M2 | Cash wallet, "+ Cash" with offline sync, weekly cash count | Next (ATM → Cash Wallet transfers already work) |
-| M3–M6 | Dashboard charts, claims, statement audit, hardening | Planned |
+| M2 | Cash wallet, "+ Cash" with offline sync, ATM transfers, weekly cash count | Done |
+| M3 | Dashboard charts, calendar, budgets, recurring list, swipe actions | Done |
+| M4 | Claims and friend repayments | Done |
+| M5 | Statement audit | Next |
+| M6 | Hardening | Planned |
 
 ## Stack
 
@@ -47,7 +50,34 @@ Send a sample alert to the running app (signed like the real relay):
 pnpm tsx scripts/send-fixture.ts tests/fixtures/emails/a1-upi-debit.eml http://localhost:3000
 ```
 
-Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, ingestion end to end on PGlite, webhook signatures).
+Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, ingestion end to end on PGlite, webhook signatures, cash balance, offline sync idempotency and cash counts, dashboard sums, budgets and recurring detection).
+
+## Cash (M2)
+
+- **+ Cash** (floating button on desktop, centre tab on mobile): type the amount on the keypad, tap a category chip (your most used come first), tap Save. Spent or Received, optional note and time.
+- Entries are written to an IndexedDB outbox on the device first, then sent to `/api/cash/sync`. Offline entries wait there with a "waiting to sync" badge and go out automatically when the device is back online. Each entry has its own UUID, so a retry can never create a duplicate.
+- ATM withdrawals from bank alerts move money into the Cash Wallet as a transfer, not spending.
+- **Cash page**: balance = starting cash + ATM withdrawals + cash received − cash spent − count adjustments, with a warning if it would go below ₹0.
+- **Count your cash**: enter what's physically in your wallet. A shortfall is booked as *Cash: Unaccounted*; an excess as a correction. Needs attention reminds you when the last count is more than 7 days old.
+
+## Dashboard and insights (M3)
+
+- **Home** shows one month at a time (arrows to go back): income, spending, SIP and net savings; a bar of where the income went (spent, SIP, left over); the top categories; daily spending with the month's average; budget bars; cash in hand; the database size against the free 1 GB; and recurring items still due.
+- Every chart has a hover or tap tooltip and a **Show as table** option. Tapping a category or a day opens those transactions.
+- Charts are drawn by hand in SVG and HTML, with no chart library. The spec's category donut is replaced by ranked bars, which are easier to compare.
+- **Insights**: every category for the month with its share, plus the last 6 months for each category.
+- **Transactions → Calendar**: the month as a grid, darker days had more spending; tap a day to list it.
+- **Budgets**: monthly amounts per category and overall. They only draw bars, with Near at 80% and Over at 100%; there are no alerts.
+- **Recurring**: expected items (amount, day, payee or category) marked Done, Upcoming, Late or Missed for the month. Payees paid once a month for 3 months at a steady amount are suggested.
+- **Swipe** a transaction on a phone: right to pick a category, left for Details or Delete. With a mouse, a Delete button shows on hover. Delete always offers **Undo**.
+
+## Claims, repayments and splits (M4)
+
+- **Claims** (spends someone will pay you back for). Mark a spend from its page, swipe it left on a phone and tap **Mom**, or add "mark reimbursable by" to a rule. The Claims page shows "Mom owes you ₹X", the open items, a summary you can copy, and an image you can save or share. Add more people there.
+- **Settling**: open the credit Mom sent and choose **Settles a claim**. It pays off the oldest items first, or you pick amounts per item. A partial payment leaves the rest open; anything extra is kept as unallocated. The credit becomes Reimbursement Received and is never counted as income. **Undo settlement** reverses it, and unpaid items can be **written off**.
+- **Friend repayments and refunds**: open the credit and choose **Pays back an expense**, then the spend (spends to the same payee are starred) and an optional amount. A ₹1,200 dinner with three ₹300 repayments shows a net cost of ₹300. A credit from someone you paid in the last 30 days gets a "Link it" chip, and appears under Needs attention.
+- **Split** a spend across categories from its page; the parts must add up to the total.
+- **Net and Gross**: Home and Insights show net spending by default (repayments, refunds and claims taken off). The toggle on Insights shows gross.
 
 ## Deploying (all free tiers)
 

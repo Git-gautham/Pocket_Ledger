@@ -8,6 +8,7 @@ import { formatDate } from "@/lib/dates";
 import { formatPaise } from "@/lib/money";
 import { Badge, Button, Card, CardTitle, EmptyState, PageHeader } from "@/components/ui";
 import { RuleEditor } from "@/components/rule-editor";
+import { listPeople } from "@/lib/claims";
 import { deleteRule, moveRule, toggleRule, undoBatch } from "../actions";
 import type { RuleCondition } from "@/db/schema";
 
@@ -24,9 +25,10 @@ function describe(c: RuleCondition): string {
 
 export default async function RulesPage() {
   const { db, user } = await requireUser();
-  const [list, cats, batches] = await Promise.all([
+  const [list, cats, ppl, batches] = await Promise.all([
     db.select().from(rules).where(eq(rules.userId, user.id)).orderBy(asc(rules.priority), asc(rules.createdAt)),
     listCategories(db, user.id),
+    listPeople(db, user.id),
     db.select().from(ruleApplyBatches).where(and(eq(ruleApplyBatches.userId, user.id), isNull(ruleApplyBatches.undoneAt))).orderBy(desc(ruleApplyBatches.appliedAt)).limit(5),
   ]);
   const warnings = shadowWarnings(list as RuleLike[]);
@@ -109,7 +111,7 @@ export default async function RulesPage() {
             </Card>
           )}
         </div>
-        <RuleEditor categories={cats} />
+        <RuleEditor categories={cats} people={ppl.map((p) => ({ id: p.id, name: p.name }))} />
       </div>
     </>
   );

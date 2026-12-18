@@ -6,8 +6,12 @@ import { requireUser } from "@/lib/session";
 import { auditLog, accounts, rules, sourceEmails, transactions } from "@/db/schema";
 import { listCategories } from "@/lib/queries";
 import { decrypt } from "@/lib/crypto";
+import { istDateTimeLocal, txnTitle } from "@/lib/format";
+import { formatPaise } from "@/lib/money";
 import { formatDate, formatTimeIst } from "@/lib/dates";
 import { Amount, Badge, Button, Card, CardTitle, Field, Input, Select } from "@/components/ui";
+import { ExpensePanel, CreditPanel, SplitEditor } from "@/components/money-links";
+import { claimsOverview, creditUse, expenseNet, linkCandidates, listPeople, listSplits } from "@/lib/claims";
 import { confirmTransaction, deleteTransaction, restoreTransaction, ruleFromTransaction, updateTransaction } from "../../actions";
 
 export const metadata = { title: "Transaction" };
@@ -32,7 +36,17 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
   } catch {
     cleaned = "(stored copy could not be decrypted: check APP_ENCRYPTION_KEY)";
   }
-  const title = t.counterpartyRaw ?? (t.channel === "POS" ? "Card payment (POS)" : t.memo ?? "Transaction");
+  const title = txnTitle(t, cat?.name);
+  const editableMoney = t.source === "manual" && !t.transferGroupId && !t.deletedAt;
+  const moneyKind = t.deletedAt || t.transferGroupId || cat?.type === "transfer" && t.direction === "debit" ? null : t.direction;
+  const [ppl, net, splits, use, owed, candidates] = await Promise.all([
+    listPeople(db, user.id),
+    moneyKind === "debit" ? expenseNet(db, user.id, t.id) : Promise.resolve(null),
+    moneyKind === "debit" ? listSplits(db, user.id, t.id) : Promise.resolve([]),
+    moneyKind === "credit" ? creditUse(db, user.id, t.id) : Promise.resolve(null),
+    moneyKind === "credit" ? claimsOverview(db, user.id) : Promise.resolve([]),
+    moneyKind === "credit" ? linkCandidates(db, user.id, t) : Promise.resolve([]),
+  ]);
 
   return (
     <>
@@ -80,7 +94,7 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>
           <CardTitle>Details</CardTitle>
-          <form action={updateTransaction} className="space-y-3">
+          <form key={`${t.categoryId}-${t.updatedAt.getTime()}`} action={updateTransaction} className="space-y-3">
             <input type="hidden" name="id" value={t.id} />
             <Field label="Category" hint={t.categorySource === "rule" && rule ? `Set by rule "${rule.name}"` : t.categorySource === "default" ? "Default category. Pick one to teach PocketLedger." : undefined}>
               <Select name="categoryId" defaultValue={t.categoryId ?? ""}>
@@ -93,6 +107,16 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
                   ))}
               </Select>
             </Field>
+            {editableMoney && (
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Amount (₹)">
+                  <Input name="amount" inputMode="decimal" defaultValue={formatPaise(t.amountMinor, { symbol: false }).replace(/,/g, "")} required />
+                </Field>
+                <Field label="When">
+                  <Input type="datetime-local" name="occurredAt" defaultValue={istDateTimeLocal(t.occurredAt)} required />
+                </Field>
+              </div>
+            )}
             <Field label="Note">
               <Input name="note" defaultValue={t.note ?? ""} maxLength={500} />
             </Field>
@@ -122,7 +146,32 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
         </Card>
 
         <div className="space-y-4">
-          {cat && !t.deletedAt && (
+          {net && (
+            <ExpensePanel
+              txnId={t.id}
+              people={ppl.map((p) => ({ id: p.id, name: p.name }))}
+              info={{ amountMinor: t.amountMinor, netMinor: net.netMinor, claim: net.claim, links: net.links }}
+            />
+          )}
+          {moneyKind === "debit" && (
+            <SplitEditor
+              txnId={t.id}
+              amountMinor={t.amountMinor}
+              categories={cats.filter((c) => !c.isArchived).map((c) => ({ id: c.id, name: c.name, type: c.type }))}
+              initial={splits.map((p) => ({ categoryId: p.categoryId, amountMinor: p.amountMinor, note: p.note }))}
+            />
+          )}
+          {use && (
+            <CreditPanel
+              creditId={t.id}
+              amountMinor={t.amountMinor}
+              use={use}
+              owed={owed.map((p) => ({ personId: p.personId, name: p.name, owedMinor: p.owedMinor, open: p.open.map((i) => ({ itemId: i.itemId, date: i.date, title: i.title, outstandingMinor: i.outstandingMinor })) }))}
+              candidates={candidates}
+              startOpen={t.categorySource === "default" || cat?.type === "transfer"}
+            />
+          )}
+          {cat && !t.deletedAt && t.channel !== "CASH" && (
             <Card>
               <CardTitle>Always categorize like this</CardTitle>
               <form action={ruleFromTransaction} className="space-y-2 text-sm">
