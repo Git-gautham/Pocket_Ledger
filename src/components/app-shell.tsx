@@ -1,19 +1,23 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { AlertCircle, Home, ListOrdered, Menu, Plus, Settings, Tags, Wallet, Wand2 } from "lucide-react";
+import { AlertCircle, BarChart3, Gauge, Home, ListOrdered, Menu, Plus, Repeat, Settings, Tags, Wallet, Wand2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ThemeToggle } from "./theme-toggle";
 import { QuickCash, type QuickCategory } from "./quick-cash";
 import { SyncStatus } from "./sync-status";
+import { ToastProvider, useToast } from "./toast";
 
 const NAV = [
   { href: "/", label: "Home", icon: Home },
   { href: "/transactions", label: "Transactions", icon: ListOrdered },
+  { href: "/insights", label: "Insights", icon: BarChart3 },
   { href: "/cash", label: "Cash", icon: Wallet },
   { href: "/attention", label: "Needs attention", icon: AlertCircle },
+  { href: "/budgets", label: "Budgets", icon: Gauge },
+  { href: "/recurring", label: "Recurring", icon: Repeat },
   { href: "/categories", label: "Categories", icon: Tags },
   { href: "/rules", label: "Rules", icon: Wand2 },
   { href: "/settings", label: "Settings", icon: Settings },
@@ -25,16 +29,18 @@ function isActive(pathname: string, href: string) {
 
 export type ShellCash = { categories: QuickCategory[]; order: string[]; balanceMinor: number };
 
-export function AppShell({ attentionCount, cash, children }: { attentionCount: number; cash: ShellCash; children: React.ReactNode }) {
+export function AppShell(props: { attentionCount: number; cash: ShellCash; children: React.ReactNode }) {
+  return (
+    <ToastProvider>
+      <Shell {...props} />
+    </ToastProvider>
+  );
+}
+
+function Shell({ attentionCount, cash, children }: { attentionCount: number; cash: ShellCash; children: React.ReactNode }) {
   const pathname = usePathname();
   const [quickOpen, setQuickOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4000);
-    return () => clearTimeout(t);
-  }, [toast]);
+  const toast = useToast();
 
   const tab = (href: string, label: string, Icon: typeof Home) => (
     <Link
@@ -45,8 +51,8 @@ export function AppShell({ attentionCount, cash, children }: { attentionCount: n
     >
       <Icon className="size-5" aria-hidden />
       {label}
-      {href === "/attention" && attentionCount > 0 && (
-        <span className="absolute right-[calc(50%-1.4rem)] top-1.5 rounded-full bg-warn px-1.5 text-[10px] font-semibold text-surface">{attentionCount}</span>
+      {href === "/" && attentionCount > 0 && (
+        <span aria-label={`${attentionCount} need attention`} className="absolute right-[calc(50%-1.4rem)] top-1.5 rounded-full bg-warn px-1.5 text-[10px] font-semibold text-surface">{attentionCount}</span>
       )}
     </Link>
   );
@@ -107,7 +113,7 @@ export function AppShell({ attentionCount, cash, children }: { attentionCount: n
           </span>
           <span className="text-[11px] text-muted">Cash</span>
         </button>
-        {tab("/attention", "Attention", AlertCircle)}
+        {tab("/insights", "Insights", BarChart3)}
         {tab("/more", "More", Menu)}
       </nav>
 
@@ -117,14 +123,8 @@ export function AppShell({ attentionCount, cash, children }: { attentionCount: n
         categories={cash.categories}
         order={cash.order}
         balanceMinor={cash.balanceMinor}
-        onSaved={setToast}
+        onSaved={(text) => toast(text)}
       />
-
-      {toast && (
-        <div role="status" className="fixed inset-x-0 bottom-24 z-50 flex justify-center px-4 lg:bottom-8">
-          <p className="rounded-full bg-fg px-4 py-2 text-sm text-bg shadow-lg">{toast}</p>
-        </div>
-      )}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { categories, ingestionState, rules, sourceEmails, transactions, type Use
 import { SYSTEM } from "@/db/seed";
 import { normalizeCounterparty } from "@/lib/ingest/text";
 import { cashCountDue } from "@/lib/cash";
+import { storageUsage } from "@/lib/insights";
 
 export type AttentionItem = { key: string; title: string; detail: string; count: number; href: string; tone: "warn" | "danger" | "neutral" };
 
@@ -98,6 +99,18 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
     });
   }
 
+  const storage = await storageUsage(db);
+  if (storage && storage.ratio >= 0.8) {
+    items.push({
+      key: "storage",
+      title: `Database ${Math.round(storage.ratio * 100)}% full`,
+      detail: "The free plan stops saving new data at 1 GB. Export a backup and shorten email retention in Settings.",
+      count: 1,
+      href: "/settings",
+      tone: "danger",
+    });
+  }
+
   if (ing?.gmailConfirmationCode && ing.gmailConfirmationAt && Date.now() - ing.gmailConfirmationAt.getTime() < 7 * 86_400_000) {
     items.push({ key: "gmail-code", title: "Gmail forwarding code received", detail: `Code ${ing.gmailConfirmationCode}. Enter it in Gmail to finish setup.`, count: 1, href: "/settings#ingestion", tone: "neutral" });
   }
@@ -105,5 +118,5 @@ export async function attentionItems(db: DB, user: User): Promise<AttentionItem[
 }
 
 export function attentionTotal(items: AttentionItem[]) {
-  return items.filter((i) => i.key !== "gmail-code").reduce((s, i) => s + (i.key === "no-alerts" || i.key === "cash-count" ? 1 : i.count), 0);
+  return items.filter((i) => i.key !== "gmail-code").reduce((s, i) => s + (i.key === "no-alerts" || i.key === "cash-count" || i.key === "storage" ? 1 : i.count), 0);
 }

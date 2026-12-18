@@ -12,8 +12,9 @@ The full specification is in [SPEC.md](SPEC.md).
 | M0 | Scaffold, Google sign-in + PIN lock, schema, design system, PWA shell, theme | Done |
 | M1 | Email logging: signed intake, Canara templates T1/T2, test console, Needs attention, feed + detail, categories, rules engine, tracking start date | Done |
 | M2 | Cash wallet, "+ Cash" with offline sync, ATM transfers, weekly cash count | Done |
-| M3 | Dashboard charts, calendar, budgets, recurring list, swipe actions | Next |
-| M4–M6 | Claims, statement audit, hardening | Planned |
+| M3 | Dashboard charts, calendar, budgets, recurring list, swipe actions | Done |
+| M4 | Claims and friend repayments | Next |
+| M5–M6 | Statement audit, hardening | Planned |
 
 ## Stack
 
@@ -48,7 +49,7 @@ Send a sample alert to the running app (signed like the real relay):
 pnpm tsx scripts/send-fixture.ts tests/fixtures/emails/a1-upi-debit.eml http://localhost:3000
 ```
 
-Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, ingestion end to end on PGlite, webhook signatures, cash balance, offline sync idempotency and cash counts).
+Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, ingestion end to end on PGlite, webhook signatures, cash balance, offline sync idempotency and cash counts, dashboard sums, budgets and recurring detection).
 
 ## Cash (M2)
 
@@ -57,6 +58,17 @@ Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, in
 - ATM withdrawals from bank alerts move money into the Cash Wallet as a transfer, not spending.
 - **Cash page**: balance = starting cash + ATM withdrawals + cash received − cash spent − count adjustments, with a warning if it would go below ₹0.
 - **Count your cash**: enter what's physically in your wallet. A shortfall is booked as *Cash: Unaccounted*; an excess as a correction. Needs attention reminds you when the last count is more than 7 days old.
+
+## Dashboard and insights (M3)
+
+- **Home** shows one month at a time (arrows to go back): income, spending, SIP and net savings; a bar of where the income went (spent, SIP, left over); the top categories; daily spending with the month's average; budget bars; cash in hand; the database size against the free 1 GB; and recurring items still due.
+- Every chart has a hover or tap tooltip and a **Show as table** option. Tapping a category or a day opens those transactions.
+- Charts are drawn by hand in SVG and HTML, with no chart library. The spec's category donut is replaced by ranked bars, which are easier to compare.
+- **Insights**: every category for the month with its share, plus the last 6 months for each category.
+- **Transactions → Calendar**: the month as a grid, darker days had more spending; tap a day to list it.
+- **Budgets**: monthly amounts per category and overall. They only draw bars, with Near at 80% and Over at 100%; there are no alerts.
+- **Recurring**: expected items (amount, day, payee or category) marked Done, Upcoming, Late or Missed for the month. Payees paid once a month for 3 months at a steady amount are suggested.
+- **Swipe** a transaction on a phone: right to pick a category, left for Details or Delete. With a mouse, a Delete button shows on hover. Delete always offers **Undo**.
 
 ## Deploying (all free tiers)
 
