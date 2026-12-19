@@ -196,8 +196,10 @@ export async function lastCashCount(db: DB, userId: string) {
 
 /** FR-CSH-6: due when the last count (or, before any count, the account's creation) is over 7 days old. */
 export async function cashCountDue(db: DB, userId: string, now = new Date()): Promise<{ due: boolean; days: number | null; lastAt: Date | null }> {
-  const last = await lastCashCount(db, userId);
-  const [u] = await db.select({ createdAt: users.createdAt }).from(users).where(eq(users.id, userId));
+  const [last, [u]] = await Promise.all([
+    lastCashCount(db, userId),
+    db.select({ createdAt: users.createdAt }).from(users).where(eq(users.id, userId)),
+  ]);
   const since = last?.countedAt ?? u.createdAt;
   const days = Math.floor((now.getTime() - since.getTime()) / 86_400_000);
   return { due: days >= 7, days: last ? days : null, lastAt: last?.countedAt ?? null };
