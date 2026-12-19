@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { and, desc, eq } from "drizzle-orm";
 import { ChevronLeft } from "lucide-react";
 import { requireUser } from "@/lib/session";
-import { auditLog, accounts, rules, sourceEmails, transactions } from "@/db/schema";
+import { auditLog, accounts, counterparties, rules, sourceEmails, transactions } from "@/db/schema";
 import { listCategories } from "@/lib/queries";
 import { decrypt } from "@/lib/crypto";
 import { istDateTimeLocal, txnTitle } from "@/lib/format";
@@ -22,12 +22,15 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
   const { db, user } = await requireUser();
   const [t] = await db.select().from(transactions).where(and(eq(transactions.id, id), eq(transactions.userId, user.id)));
   if (!t) notFound();
-  const [cats, [acct], trail, email, rule] = await Promise.all([
+  const [cats, [acct], trail, email, rule, payee] = await Promise.all([
     listCategories(db, user.id, true),
     db.select().from(accounts).where(eq(accounts.id, t.accountId)),
     db.select().from(auditLog).where(and(eq(auditLog.entity, "transaction"), eq(auditLog.entityId, t.id))).orderBy(desc(auditLog.createdAt)),
     t.sourceEmailId ? db.select().from(sourceEmails).where(eq(sourceEmails.id, t.sourceEmailId)).then((r) => r[0]) : Promise.resolve(undefined),
     t.appliedRuleId ? db.select().from(rules).where(eq(rules.id, t.appliedRuleId)).then((r) => r[0]) : Promise.resolve(undefined),
+    t.counterpartyId
+      ? db.select().from(counterparties).where(and(eq(counterparties.id, t.counterpartyId), eq(counterparties.userId, user.id))).then((r) => r[0])
+      : Promise.resolve(undefined),
   ]);
   const cat = cats.find((c) => c.id === t.categoryId);
   let cleaned: string | null = null;
@@ -36,7 +39,7 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
   } catch {
     cleaned = "(stored copy could not be decrypted: check APP_ENCRYPTION_KEY)";
   }
-  const title = txnTitle(t, cat?.name);
+  const title = txnTitle({ ...t, counterpartyName: payee?.displayName }, cat?.name);
   const editableMoney = t.source === "manual" && !t.transferGroupId && !t.deletedAt;
   const moneyKind = t.deletedAt || t.transferGroupId || cat?.type === "transfer" && t.direction === "debit" ? null : t.direction;
   const [ppl, net, splits, use, owed, candidates] = await Promise.all([
@@ -55,7 +58,10 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
       </Link>
       <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold">{title}</h1>
+          <h1 className="break-words text-2xl font-semibold">{title}</h1>
+          {t.counterpartyRaw && title !== t.counterpartyRaw && (
+            <p className="text-xs text-muted">Bank alert says “{t.counterpartyRaw}”</p>
+          )}
           <p className="text-sm text-muted">
             {formatDate(t.txnDate)} · {t.timeEstimated ? "time unknown" : formatTimeIst(t.occurredAt)} · {acct?.name}
             {acct?.lastDigits ? ` XXX${acct.lastDigits}` : ""}
@@ -103,6 +109,14 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
           <CardTitle>Details</CardTitle>
           <form key={`${t.categoryId}-${t.updatedAt.getTime()}`} action={updateTransaction} className="space-y-3">
             <input type="hidden" name="id" value={t.id} />
+            {payee && (
+              <Field
+                label={t.direction === "debit" ? "Receiver's full name" : "Sender's full name"}
+                hint="The bank's alert cuts long names short. Type the full name once and it shows on every transaction with them."
+              >
+                <Input name="payeeName" defaultValue={payee.displayName} maxLength={120} placeholder={t.counterpartyRaw ?? ""} />
+              </Field>
+            )}
             <Field label="Category" hint={t.categorySource === "rule" && rule ? `Set by rule "${rule.name}"` : t.categorySource === "default" ? "Default category. Pick one to teach PocketLedger." : undefined}>
               <Select name="categoryId" defaultValue={t.categoryId ?? ""}>
                 {cats

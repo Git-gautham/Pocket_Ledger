@@ -1,5 +1,6 @@
 import Link from "next/link";
-import type { Category, Transaction } from "@/db/schema";
+import type { Category } from "@/db/schema";
+import type { TxnRow } from "@/lib/queries";
 import { formatDate, formatTimeIst } from "@/lib/dates";
 import { formatPaise } from "@/lib/money";
 import { Amount, Badge, CategoryDot } from "@/components/ui";
@@ -9,14 +10,14 @@ import { SwipeProvider, SwipeRow } from "./swipe-row";
 import { listPeople, rowFlags } from "@/lib/claims";
 import { requireUser } from "@/lib/session";
 
-export async function TxnList({ rows, categories }: { rows: Transaction[]; categories: Category[] }) {
+export async function TxnList({ rows, categories }: { rows: TxnRow[]; categories: Category[] }) {
   const { db, user } = await requireUser();
   const [flags, ppl] = await Promise.all([rowFlags(db, user.id, rows.map((r) => r.id)), listPeople(db, user.id)]);
   const person = ppl[0]?.name ?? "Mom";
   const linkable = new Set(flags.linkable);
   const split = new Set(flags.split);
   const byId = new Map(categories.map((c) => [c.id, c]));
-  const groups = new Map<string, Transaction[]>();
+  const groups = new Map<string, TxnRow[]>();
   for (const t of rows) groups.set(t.txnDate, [...(groups.get(t.txnDate) ?? []), t]);
   const active = categories.filter((c) => !c.isArchived);
 
@@ -45,7 +46,7 @@ export async function TxnList({ rows, categories }: { rows: Transaction[]; categ
                   <SwipeRow key={t.id} id={t.id} title={title} categoryId={t.categoryId} direction={t.direction} reimbursable={Boolean(flags.reimbursable[t.id])} person={person}>
                     <CategoryDot color={cat?.color} />
                     <div className="min-w-0 flex-1">
-                      <Link href={`/transactions/${t.id}`} className="block truncate font-medium hover:underline">
+                      <Link href={`/transactions/${t.id}`} className="block break-words font-medium hover:underline">
                         {title}
                       </Link>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
