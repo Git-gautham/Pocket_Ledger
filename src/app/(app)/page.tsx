@@ -1,11 +1,12 @@
 import Link from "next/link";
-import { ArrowRight, Database, Wallet } from "lucide-react";
+import { ArrowRight, Database, Landmark, Wallet } from "lucide-react";
 import { requireUser } from "@/lib/session";
 import { attentionItems } from "@/lib/attention";
 import { listCategories, listTransactions, monthTotals } from "@/lib/queries";
 import { cashBreakdown } from "@/lib/cash";
+import { latestBankBalance } from "@/lib/bank";
 import { budgetProgress, categorySpend, dailySpend, monthOf, recurringForMonth, storageUsage, FREE_STORAGE_BYTES } from "@/lib/insights";
-import { formatDate, todayIst } from "@/lib/dates";
+import { formatDate, formatTimeIst, todayIst } from "@/lib/dates";
 import { formatPaise } from "@/lib/money";
 import { Badge, Card, CardTitle, EmptyState, PageHeader, buttonClass } from "@/components/ui";
 import { TxnList } from "@/components/txn-list";
@@ -27,7 +28,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ m
   const month = monthOf(sp.month && sp.month <= today.slice(0, 7) ? sp.month : null);
   const isCurrent = month.key === today.slice(0, 7);
 
-  const [items, totals, spend, daily, cats, cash, storage, recurring, recent] = await Promise.all([
+  const [items, totals, spend, daily, cats, cash, storage, recurring, recent, bank] = await Promise.all([
     attentionItems(db, user),
     monthTotals(db, user.id, month.start, month.end),
     categorySpend(db, user.id, month.start, month.end),
@@ -37,6 +38,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ m
     storageUsage(db),
     recurringForMonth(db, user.id, month, today),
     listTransactions(db, user.id, { limit: 8, from: isCurrent ? undefined : month.start, to: isCurrent ? undefined : month.end }),
+    latestBankBalance(db, user.id),
   ]);
   const budgetsRows = await budgetProgress(db, user.id, month, spend, totals.spending);
   const range = `from=${month.start}&to=${month.end}`;
@@ -61,6 +63,36 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ m
           </Link>
         </Card>
       )}
+
+      {/* Balances right now, whatever month is shown below. */}
+      <div className="mb-3 grid grid-cols-2 gap-3">
+        <Link href="/transactions" className="block">
+          <Card className="h-full p-3 hover:bg-surface-2 sm:p-4">
+            <p className="flex items-center gap-1.5 text-xs text-muted">
+              <Landmark className="size-4" aria-hidden /> Bank balance
+            </p>
+            {bank ? (
+              <>
+                <p className={`tabular mt-1 text-xl font-semibold sm:text-2xl ${bank.balanceMinor < 0 ? "text-debit" : ""}`}>{formatPaise(bank.balanceMinor)}</p>
+                <p className="mt-0.5 text-[11px] text-muted">
+                  {bank.lastDigits ? `XXX${bank.lastDigits} · ` : ""}as of {formatDate(bank.at)}
+                  {bank.timeEstimated ? "" : `, ${formatTimeIst(bank.at)}`}
+                </p>
+              </>
+            ) : (
+              <p className="mt-1 text-sm text-muted">Shows after the next bank alert</p>
+            )}
+          </Card>
+        </Link>
+        <Link href="/cash" className="block">
+          <Card className="h-full p-3 hover:bg-surface-2 sm:p-4">
+            <p className="flex items-center gap-1.5 text-xs text-muted">
+              <Wallet className="size-4" aria-hidden /> Cash in hand
+            </p>
+            <p className={`tabular mt-1 text-xl font-semibold sm:text-2xl ${cash.balanceMinor < 0 ? "text-debit" : ""}`}>{formatPaise(cash.balanceMinor)}</p>
+          </Card>
+        </Link>
+      </div>
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
@@ -175,14 +207,6 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ m
         </Card>
 
         <div className="grid content-start gap-4">
-          <Link href="/cash" className="block">
-            <Card className="hover:bg-surface-2">
-              <p className="flex items-center gap-2 text-xs text-muted">
-                <Wallet className="size-4" aria-hidden /> Cash in hand
-              </p>
-              <p className={`tabular mt-1 text-2xl font-semibold ${cash.balanceMinor < 0 ? "text-debit" : ""}`}>{formatPaise(cash.balanceMinor)}</p>
-            </Card>
-          </Link>
           {storage && (
             <Card>
               <p className="mb-2 flex items-center gap-2 text-xs text-muted">
