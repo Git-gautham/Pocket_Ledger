@@ -22,7 +22,9 @@ export async function createDb(url: string): Promise<DB> {
   }
   const { Pool } = await import("pg");
   const { drizzle } = await import("drizzle-orm/node-postgres");
-  const pool = new Pool({ connectionString: url, max: 3 });
+  // A page fires ~15 small queries at once. With only 3 connections they queued in waves; Neon's
+  // pooled endpoint (PgBouncer) takes many more, and idle ones close before Neon suspends.
+  const pool = new Pool({ connectionString: url, max: 12, idleTimeoutMillis: 60_000 });
   return drizzle(pool, { schema }) as unknown as DB;
 }
 
