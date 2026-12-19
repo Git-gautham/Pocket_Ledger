@@ -11,6 +11,7 @@ import {
   categories,
   claimItems,
   claims,
+  counterparties,
   people,
   recurringItems,
   parserTemplates,
@@ -77,6 +78,22 @@ export async function updateTransaction(formData: FormData) {
   const id = uuid.parse(formData.get("id"));
   const [t] = await db.select().from(transactions).where(and(eq(transactions.id, id), eq(transactions.userId, user.id)));
   if (!t) throw new Error("Not found");
+
+  // The payee's full name lives on the payee, so it shows on every transaction with them, past and future.
+  const fullName = formData.get("payeeName");
+  if (typeof fullName === "string" && t.counterpartyId) {
+    const name = fullName.replace(/\s+/g, " ").trim().slice(0, 120);
+    const [cp] = await db
+      .select()
+      .from(counterparties)
+      .where(and(eq(counterparties.id, t.counterpartyId), eq(counterparties.userId, user.id)));
+    const next = name || t.counterpartyRaw || cp?.displayName;
+    if (cp && next && next !== cp.displayName) {
+      await db.update(counterparties).set({ displayName: next, updatedAt: new Date() }).where(eq(counterparties.id, cp.id));
+      await audit(db, user.id, "counterparty", cp.id, "renamed", { displayName: cp.displayName }, { displayName: next });
+      refresh();
+    }
+  }
 
   const patch: Partial<Transaction> = {};
   const edited = new Set(t.userEditedFields);

@@ -1,7 +1,7 @@
 import "server-only";
 import { and, asc, desc, eq, gte, ilike, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import type { DB } from "@/db";
-import { accounts, categories, transactions, type Category } from "@/db/schema";
+import { accounts, categories, counterparties, transactions, type Category, type Transaction } from "@/db/schema";
 import { linkableCondition } from "@/lib/claims";
 
 export type TxnFilters = {
@@ -17,11 +17,14 @@ export type TxnFilters = {
   limit?: number;
 };
 
+/** A transaction plus its payee's full name, when one is saved (see txnTitle). */
+export type TxnRow = Transaction & { counterpartyName: string | null };
+
 export async function listTransactions(db: DB, userId: string, f: TxnFilters) {
   const where: SQL[] = [eq(transactions.userId, userId), isNull(transactions.deletedAt)];
   if (f.q) {
     const like = `%${f.q.replace(/[%_]/g, "")}%`;
-    where.push(or(ilike(transactions.counterpartyRaw, like), ilike(transactions.note, like), ilike(transactions.upiRef, like), sql`${f.q.toLowerCase()} = any(${transactions.tags})`)!);
+    where.push(or(ilike(transactions.counterpartyRaw, like), ilike(counterparties.displayName, like), ilike(transactions.note, like), ilike(transactions.upiRef, like), sql`${f.q.toLowerCase()} = any(${transactions.tags})`)!);
   }
   if (f.category) where.push(eq(transactions.categoryId, f.category));
   if (f.direction) where.push(eq(transactions.direction, f.direction));
@@ -34,12 +37,14 @@ export async function listTransactions(db: DB, userId: string, f: TxnFilters) {
   if (f.from) where.push(gte(transactions.txnDate, f.from));
   if (f.to) where.push(lte(transactions.txnDate, f.to));
   const limit = Math.min(Math.max(f.limit ?? 50, 10), 500);
-  const rows = await db
-    .select()
+  const found = await db
+    .select({ t: transactions, counterpartyName: counterparties.displayName })
     .from(transactions)
+    .leftJoin(counterparties, eq(counterparties.id, transactions.counterpartyId))
     .where(and(...where))
     .orderBy(desc(transactions.occurredAt), desc(transactions.createdAt))
     .limit(limit + 1);
+  const rows: TxnRow[] = found.map((r) => ({ ...r.t, counterpartyName: r.counterpartyName }));
   return { rows: rows.slice(0, limit), hasMore: rows.length > limit, limit };
 }
 
