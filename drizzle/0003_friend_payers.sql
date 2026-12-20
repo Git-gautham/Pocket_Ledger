@@ -1,0 +1,1 @@
+ALTER TABLE "people" ADD COLUMN "payer_keys" text[] DEFAULT '{}'::text[] NOT NULL;

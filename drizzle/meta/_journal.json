@@ -22,6 +22,13 @@
       "when": 1797555999314,
       "tag": "0002_m5_statements",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797730071269,
+      "tag": "0003_friend_payers",
+      "breakpoints": true
     }
   ]
 }

@@ -46,7 +46,7 @@ export default async function ClaimsPage() {
       <PageHeader title="Claims" />
       <p className="mb-4 text-sm text-muted">
         Spends someone will pay you back for. Mark a spend as reimbursable or split it with friends from its page, or swipe it left on a phone. When the money arrives, open that credit and choose
-        &ldquo;Settles a claim&rdquo;.
+        &ldquo;Settles a claim&rdquo;. A payment from someone that matches what they owe is settled on its own.
       </p>
 
       <div className="space-y-4">
@@ -64,6 +64,7 @@ export default async function ClaimsPage() {
                 )}
               </p>
             </div>
+            {p.payers.length > 0 && <p className="mt-1 text-xs text-muted">Recognized as paying from: {p.payers.join(" · ")}</p>}
             {p.unallocatedMinor > 0 && (
               <p className="mt-1 text-xs text-muted">
                 {rupees(p.unallocatedMinor)} received from {p.name} was more than what was owed at the time. It&apos;s kept as unallocated, not income.
