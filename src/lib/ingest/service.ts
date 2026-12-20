@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { DB } from "@/db";
 import {
   accounts,
@@ -28,7 +28,7 @@ export type IngestOutcome =
   | { status: "duplicate"; sourceEmailId: string }
   | { status: "failed"; sourceEmailId: string; error: string }
   | { status: "ignored_before_start"; sourceEmailId: string }
-  | { status: "parsed"; sourceEmailId: string; transactionId: string; possibleDuplicate: boolean };
+  | { status: "parsed"; sourceEmailId: string; transactionId: string; possibleDuplicate: boolean; matchedManual?: boolean };
 
 /** Shared ingestion entry point for every EmailSource (spec 4.3). Idempotent by Message-ID. */
 export async function ingestRawEmail(db: DB, userId: string, raw: string | ArrayBuffer, receivedAt: Date): Promise<IngestOutcome> {
@@ -160,9 +160,13 @@ export async function recordParsed(
 
   const cpKey = p.counterpartyRaw ? normalizeCounterparty(p.counterpartyRaw) : null;
 
+  // A bank entry the owner typed in by hand before this alert arrived: the alert fills it in
+  // instead of adding the same payment twice.
+  const manualTwin = await findManualTwin(db, userId, bank.id, p, settings.tolerances?.dateDays ?? 1);
+
   // Dedup 3 (fuzzy, E3): no reference, same amount, direction, counterparty within 2 minutes → flag only.
   let possibleDuplicate = false;
-  if (!p.upiRef && !p.timeEstimated) {
+  if (!manualTwin && !p.upiRef && !p.timeEstimated) {
     const lo = new Date(p.occurredAt.getTime() - 120_000);
     const hi = new Date(p.occurredAt.getTime() + 120_000);
     const near = await db
@@ -216,6 +220,87 @@ export async function recordParsed(
   }
 
   const status = senderVerified ? "confirmed" : "needs_review";
+
+  if (manualTwin) {
+    const txnId = await db.transaction(async (tx) => {
+      let counterpartyId = manualTwin.counterpartyId;
+      if (!counterpartyId && cpKey && p.counterpartyRaw) {
+        const [cp] = await tx
+          .insert(counterparties)
+          .values({ userId, displayName: outcome.counterpartyDisplayName ?? p.counterpartyRaw, normalizedKey: cpKey })
+          .onConflictDoUpdate({ target: [counterparties.userId, counterparties.normalizedKey], set: { updatedAt: new Date() } })
+          .returning({ id: counterparties.id });
+        counterpartyId = cp.id;
+      }
+      // The owner's own choices (category, note, tags) win; the alert adds what only the bank knows.
+      const keepCategory = manualTwin.categorySource === "manual";
+      const edited = new Set(manualTwin.userEditedFields);
+      const keepTime = edited.has("date");
+      const transferGroupId = isAtm && cashWallet && !manualTwin.transferGroupId ? randomUUID() : manualTwin.transferGroupId;
+      await tx
+        .update(transactions)
+        .set({
+          ...(keepTime ? {} : { occurredAt: p.occurredAt, txnDate: p.txnDate, timeEstimated: p.timeEstimated }),
+          counterpartyId,
+          counterpartyRaw: manualTwin.counterpartyRaw ?? p.counterpartyRaw,
+          upiRef: p.upiRef,
+          channel: p.channel,
+          memo: manualTwin.memo ?? p.templateName,
+          ...(keepCategory ? {} : { categoryId, categorySource, appliedRuleId: outcome.winner?.id ?? null }),
+          source: "email",
+          sourceEmailId,
+          status: manualTwin.status === "needs_review" ? status : manualTwin.status,
+          senderVerified,
+          balanceAfterMinor: p.balanceAfterMinor,
+          transferGroupId,
+          tags: [...new Set([...manualTwin.tags, ...outcome.tags])],
+          updatedAt: new Date(),
+        })
+        .where(eq(transactions.id, manualTwin.id));
+
+      if (transferGroupId && transferGroupId !== manualTwin.transferGroupId && cashWallet) {
+        await tx.insert(transactions).values({
+          userId,
+          accountId: cashWallet.id,
+          direction: "credit",
+          amountMinor: p.amountMinor,
+          occurredAt: p.occurredAt,
+          txnDate: p.txnDate,
+          timeEstimated: p.timeEstimated,
+          channel: "ATM",
+          memo: "Cash from ATM withdrawal",
+          categoryId: catId(SYSTEM.CASH_WITHDRAWAL),
+          source: "email",
+          status,
+          transferGroupId,
+          linkedTransactionId: manualTwin.id,
+        });
+      }
+
+      await tx
+        .update(sourceEmails)
+        .set({ parseStatus: "parsed", error: null, transactionId: manualTwin.id, templateId: p.templateId, resolvedAt: new Date(), updatedAt: new Date() })
+        .where(eq(sourceEmails.id, sourceEmailId));
+      for (const r of outcome.matched) {
+        await tx
+          .update(rules)
+          .set({ hitCount: sql`${rules.hitCount} + 1`, lastHitAt: new Date() })
+          .where(eq(rules.id, r.id));
+      }
+      await tx.insert(auditLog).values({
+        userId,
+        entity: "transaction",
+        entityId: manualTwin.id,
+        action: "matched_alert",
+        before: { source: "manual", occurredAt: manualTwin.occurredAt, categoryId: manualTwin.categoryId },
+        after: { sourceEmailId, template: p.templateName, upiRef: p.upiRef, keptCategory: keepCategory },
+        actor: "email",
+      });
+      await anchorBank(tx, userId, settings, bank.id, p);
+      return manualTwin.id;
+    });
+    return { status: "parsed", sourceEmailId, transactionId: txnId, possibleDuplicate: false, matchedManual: true };
+  }
 
   const txnId = await db.transaction(async (tx) => {
     let counterpartyId: string | null = null;
@@ -299,15 +384,7 @@ export async function recordParsed(
       actor: "email",
     });
 
-    // First alert after the start date anchors the bank balance (spec 4.6).
-    if (p.balanceAfterMinor != null && !settings.bankAnchored) {
-      const opening = p.balanceAfterMinor + (p.direction === "debit" ? p.amountMinor : -p.amountMinor);
-      await tx.update(accounts).set({ openingBalanceMinor: opening, updatedAt: new Date() }).where(eq(accounts.id, bank.id));
-      await tx
-        .update(users)
-        .set({ settings: { ...settings, bankAnchored: true }, updatedAt: new Date() })
-        .where(eq(users.id, userId));
-    }
+    await anchorBank(tx, userId, settings, bank.id, p);
     return t.id;
   });
 
@@ -321,6 +398,54 @@ export async function recordParsed(
   }
 
   return { status: "parsed", sourceEmailId, transactionId: txnId, possibleDuplicate };
+}
+
+type Tx = Parameters<Parameters<DB["transaction"]>[0]>[0];
+
+/** First alert after the start date anchors the bank balance (spec 4.6). */
+async function anchorBank(tx: Tx, userId: string, settings: UserSettings, bankId: string, p: ParsedTransaction) {
+  if (p.balanceAfterMinor == null || settings.bankAnchored) return;
+  const opening = p.balanceAfterMinor + (p.direction === "debit" ? p.amountMinor : -p.amountMinor);
+  await tx.update(accounts).set({ openingBalanceMinor: opening, updatedAt: new Date() }).where(eq(accounts.id, bankId));
+  await tx
+    .update(users)
+    .set({ settings: { ...settings, bankAnchored: true }, updatedAt: new Date() })
+    .where(eq(users.id, userId));
+}
+
+/**
+ * A hand-entered bank transaction this alert is for: same account, direction and amount, dated
+ * within the date tolerance, and not already filled in by another alert. The closest in time wins.
+ */
+async function findManualTwin(db: DB, userId: string, bankId: string, p: ParsedTransaction, dateDays: number) {
+  const days = Math.max(1, dateDays);
+  const shift = (n: number) => {
+    const d = new Date(`${p.txnDate}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+  };
+  const rows = await db
+    .select()
+    .from(transactions)
+    .where(
+      and(
+        eq(transactions.userId, userId),
+        eq(transactions.accountId, bankId),
+        eq(transactions.source, "manual"),
+        eq(transactions.direction, p.direction),
+        eq(transactions.amountMinor, p.amountMinor),
+        isNull(transactions.sourceEmailId),
+        isNull(transactions.upiRef),
+        isNull(transactions.deletedAt),
+        sql`${transactions.status} <> 'void'`,
+        gte(transactions.txnDate, shift(-days)),
+        lte(transactions.txnDate, shift(days)),
+      ),
+    )
+    .orderBy(asc(transactions.createdAt));
+  if (rows.length === 0) return null;
+  const at = p.occurredAt.getTime();
+  return rows.reduce((best, r) => (Math.abs(r.occurredAt.getTime() - at) < Math.abs(best.occurredAt.getTime() - at) ? r : best));
 }
 
 /**

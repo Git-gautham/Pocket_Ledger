@@ -95,12 +95,12 @@ function Shell({ attentionCount, cash, children }: { attentionCount: number; cas
         {children}
       </main>
 
-      {/* Desktop floating "+ Cash" button */}
+      {/* Desktop floating "+ Add" button */}
       <button
         onClick={() => setQuickOpen(true)}
         className="fixed bottom-8 right-8 z-40 hidden items-center gap-2 rounded-full bg-accent px-5 py-3 font-semibold text-accent-fg shadow-lg hover:opacity-90 lg:inline-flex"
       >
-        <Plus className="size-5" aria-hidden /> Cash
+        <Plus className="size-5" aria-hidden /> Add
       </button>
 
       <nav
@@ -109,11 +109,11 @@ function Shell({ attentionCount, cash, children }: { attentionCount: number; cas
       >
         {tab("/", "Home", Home)}
         {tab("/transactions", "Transactions", ListOrdered)}
-        <button onClick={() => setQuickOpen(true)} className="flex flex-col items-center justify-center" aria-label="Add cash entry">
+        <button onClick={() => setQuickOpen(true)} className="flex flex-col items-center justify-center" aria-label="Add a cash or bank entry">
           <span className="-mt-5 flex size-12 items-center justify-center rounded-full bg-accent text-accent-fg shadow-lg">
             <Plus className="size-6" aria-hidden />
           </span>
-          <span className="text-[11px] text-muted">Cash</span>
+          <span className="text-[11px] text-muted">Add</span>
         </button>
         {tab("/insights", "Insights", BarChart3)}
         {tab("/more", "More", Menu)}

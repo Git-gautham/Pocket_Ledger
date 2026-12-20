@@ -54,7 +54,8 @@ Tests: `pnpm test` (parser fixtures from Appendix A, rules engine precedence, in
 
 ## Cash (M2)
 
-- **+ Cash** (floating button on desktop, centre tab on mobile): type the amount on the keypad, tap a category chip (your most used come first), tap Save. Spent or Received, optional note and time.
+- **+ Add** (floating button on desktop, centre tab on mobile): pick Cash or Bank, type the amount on the keypad, tap a category chip (your most used come first), tap Save. Spent or Received, optional note and time.
+- **Bank entries by hand**: when you log a bank payment yourself, the alert email or statement line that arrives later for it (same amount and direction, within a day) fills in that entry instead of adding it again. Your category, note and tags are kept. A bank entry typed after its alert already arrived is flagged as a possible duplicate.
 - Entries are written to an IndexedDB outbox on the device first, then sent to `/api/cash/sync`. Offline entries wait there with a "waiting to sync" badge and go out automatically when the device is back online. Each entry has its own UUID, so a retry can never create a duplicate.
 - ATM withdrawals from bank alerts move money into the Cash Wallet as a transfer, not spending.
 - **Cash page**: balance = starting cash + ATM withdrawals + cash received − cash spent − count adjustments, with a warning if it would go below ₹0.

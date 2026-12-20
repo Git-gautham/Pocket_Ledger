@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DB } from "@/db";
 import { accounts, auditLog, cashCounts, categories, transactions, users } from "@/db/schema";
@@ -64,6 +64,8 @@ export async function cashBreakdown(db: DB, userId: string): Promise<CashBreakdo
 
 export const cashEntrySchema = z.object({
   clientId: z.string().uuid(),
+  /** Which account the entry is for. Older queued entries have none and are cash. */
+  account: z.enum(["cash", "bank"]).optional(),
   direction: z.enum(["debit", "credit"]),
   amountMinor: z.number().int().positive().max(10_000_000_00),
   categoryId: z.string().uuid().nullable(),
@@ -75,10 +77,17 @@ export type CashEntry = z.infer<typeof cashEntrySchema>;
 /**
  * Idempotent by client UUID (E15): a replayed entry hits the unique (user_id, client_id) index
  * and is skipped. Returns every clientId that is now stored, so the client can clear its queue.
+ *
+ * Bank entries are the owner's own record of a payment whose alert hasn't arrived (or never will).
+ * When the alert or a statement line for it comes later, it is matched to this entry instead of
+ * being counted again (see recordParsed and the statement reconciler). A bank entry typed after
+ * its alert already arrived is flagged as a possible duplicate.
  */
 export async function recordCashEntries(db: DB, userId: string, entries: CashEntry[]): Promise<{ stored: string[]; created: number }> {
   if (entries.length === 0) return { stored: [], created: 0 };
   const cash = await getCashAccount(db, userId);
+  const userAccounts = await db.select().from(accounts).where(and(eq(accounts.userId, userId), eq(accounts.type, "bank")));
+  const bank = userAccounts.find((a) => a.isActive) ?? userAccounts[0] ?? null;
   const cats = await db.select().from(categories).where(eq(categories.userId, userId));
   const byId = new Map(cats.map((c) => [c.id, c]));
   const uncategorized = cats.find((c) => c.name === SYSTEM.UNCATEGORIZED)?.id ?? null;
@@ -88,33 +97,59 @@ export async function recordCashEntries(db: DB, userId: string, entries: CashEnt
   let created = 0;
   await db.transaction(async (tx) => {
     for (const e of entries) {
+      const isBank = e.account === "bank" && bank != null;
       let occurredAt = new Date(e.occurredAt);
       // A device clock far in the future is clamped to now rather than rejected.
       if (occurredAt.getTime() > now + 36 * 3_600_000) occurredAt = new Date(now);
+      const txnDate = istDateOf(occurredAt);
       const cat = e.categoryId ? byId.get(e.categoryId) : undefined;
       const categoryId = cat ? cat.id : e.direction === "credit" ? familyFriends : uncategorized;
+
+      let possibleDuplicate = false;
+      if (isBank) {
+        const [twin] = await tx
+          .select({ id: transactions.id })
+          .from(transactions)
+          .where(
+            and(
+              eq(transactions.userId, userId),
+              eq(transactions.accountId, bank.id),
+              ne(transactions.source, "manual"),
+              eq(transactions.direction, e.direction),
+              eq(transactions.amountMinor, e.amountMinor),
+              gte(transactions.txnDate, shiftDay(txnDate, -1)),
+              lte(transactions.txnDate, shiftDay(txnDate, 1)),
+              isNull(transactions.deletedAt),
+              sql`${transactions.status} <> 'void'`,
+            ),
+          )
+          .limit(1);
+        possibleDuplicate = Boolean(twin);
+      }
+
       const [row] = await tx
         .insert(transactions)
         .values({
           userId,
-          accountId: cash.id,
+          accountId: isBank ? bank.id : cash.id,
           direction: e.direction,
           amountMinor: e.amountMinor,
           occurredAt,
-          txnDate: istDateOf(occurredAt),
-          channel: "CASH",
+          txnDate,
+          channel: isBank ? null : "CASH",
           note: e.note?.trim() || null,
           categoryId,
           categorySource: cat ? "manual" : "default",
           source: "manual",
           clientId: e.clientId,
           status: "confirmed",
+          possibleDuplicate,
         })
         .onConflictDoNothing()
         .returning({ id: transactions.id });
       if (row) {
         created++;
-        await tx.insert(auditLog).values({ userId, entity: "transaction", entityId: row.id, action: "created", after: { via: "quick_cash" }, actor: "user" });
+        await tx.insert(auditLog).values({ userId, entity: "transaction", entityId: row.id, action: "created", after: { via: isBank ? "quick_bank" : "quick_cash" }, actor: "user" });
       }
     }
   });
@@ -124,6 +159,12 @@ export async function recordCashEntries(db: DB, userId: string, entries: CashEnt
     .from(transactions)
     .where(and(eq(transactions.userId, userId), inArray(transactions.clientId, ids)));
   return { stored: stored.map((s) => s.clientId!).filter(Boolean), created };
+}
+
+function shiftDay(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
 }
 
 /** Category chips: most used on cash in the last 90 days first, then the rest in seed order. */
