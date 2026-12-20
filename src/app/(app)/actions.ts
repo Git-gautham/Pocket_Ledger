@@ -355,6 +355,7 @@ export async function acceptSuggestion(counterparty: string, categoryId: string)
     actions: { categoryId },
     applyRetro: true,
   });
+  return { ok: true, message: "Rule created" };
 }
 
 /* ── Categories ───────────────────────────────────────────────────────── */
@@ -444,7 +445,7 @@ export async function reparse() {
   const { db, user } = await requireUser();
   const out = await reparseFailed(db, user.id);
   refresh();
-  return out;
+  return { ok: true, message: `${out.parsed} of ${out.retried} parsed` };
 }
 
 export async function dismissEmail(id: string) {
