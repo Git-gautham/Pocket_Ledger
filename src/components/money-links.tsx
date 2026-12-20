@@ -5,14 +5,14 @@ import { useState, useTransition } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import {
   linkToExpense,
+  saveShares,
   saveSplit,
-  setReimbursable,
   settleClaim,
   undoClaimSettlement,
   unlinkFromExpense,
   writeOffClaim,
 } from "@/app/(app)/actions";
-import { formatPaise, tryParsePaise } from "@/lib/money";
+import { equalShares, formatPaise, tryParsePaise } from "@/lib/money";
 import { formatDate } from "@/lib/dates";
 import { Button, Card, CardTitle, Field, Input, Select } from "@/components/ui";
 import { cn } from "@/lib/utils";
@@ -37,84 +37,145 @@ function useRunner() {
   return { pending, run, note };
 }
 
-/* ── Debit: reimbursable + linked repayments ──────────────────────────── */
+/* ── Debit: split with friends / reimbursable + linked repayments ──────── */
 
 export type ExpenseInfo = {
   amountMinor: number;
   netMinor: number;
-  claim: { itemId: string; person: string; amountMinor: number; settledMinor: number; writtenOff: boolean } | null;
+  shareableMinor: number;
+  claims: { itemId: string; personId: string; person: string; amountMinor: number; settledMinor: number; writtenOff: boolean }[];
   links: { linkId: string; creditId: string; date: string; title: string; kind: string; amountMinor: number }[];
 };
 
+type ShareRow = { personId: string; newName: string; amount: string };
+const NEW = "__new__";
+
 export function ExpensePanel({ txnId, people, info }: { txnId: string; people: { id: string; name: string }[]; info: ExpenseInfo }) {
   const { pending, run, note } = useRunner();
-  const [personId, setPersonId] = useState(people[0]?.id ?? "");
-  const claimable = info.netMinor + (info.claim ? (info.claim.writtenOff ? info.claim.settledMinor : info.claim.amountMinor) : 0);
-  const [amount, setAmount] = useState(asInput(info.claim?.amountMinor ?? claimable));
-  const c = info.claim;
+  const fromClaims = (): ShareRow[] => info.claims.map((c) => ({ personId: c.personId, newName: "", amount: asInput(c.amountMinor) }));
+  const [editing, setEditing] = useState(false);
+  const [rows, setRows] = useState<ShareRow[]>(fromClaims);
+  const taken = (i: number) => new Set(rows.filter((_, j) => j !== i).map((r) => r.personId));
+  const blank = (): ShareRow => ({ personId: people.find((p) => !rows.some((r) => r.personId === p.id))?.id ?? NEW, newName: "", amount: "" });
+  const set = (i: number, patch: Partial<ShareRow>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const theirs = rows.reduce((s, r) => s + (tryParsePaise(r.amount) ?? 0), 0);
+  const mine = info.shareableMinor - theirs;
+  const anyPaid = info.claims.some((c) => c.settledMinor > 0);
+  const start = () => {
+    setRows(info.claims.length ? fromClaims() : [blank()]);
+    setEditing(true);
+  };
+  const splitEqually = () => {
+    const { eachPaise } = equalShares(info.shareableMinor, rows.length);
+    setRows((rs) => rs.map((r) => ({ ...r, amount: asInput(eachPaise) })));
+  };
+  const save = () => run(async () => {
+    const r = await saveShares(txnId, rows.map((x) => (x.personId === NEW ? { newName: x.newName, amount: x.amount } : { personId: x.personId, amount: x.amount })));
+    if (r.ok) setEditing(false);
+    return r;
+  });
 
   return (
     <Card id="reimburse">
-      <CardTitle>Paid for someone else?</CardTitle>
-      {c ? (
-        <div className="space-y-2 text-sm">
-          <p>
-            <span className="font-medium">{c.person}</span>{" "}
-            {c.writtenOff ? (
-              <>
-                paid back {rupees(c.settledMinor)}; the rest was written off.
-              </>
-            ) : c.settledMinor >= c.amountMinor ? (
-              <>paid back all {rupees(c.amountMinor)}.</>
-            ) : (
-              <>
-                owes <span className="tabular font-medium">{rupees(c.amountMinor - c.settledMinor)}</span> of this
-                {c.settledMinor > 0 && <> ({rupees(c.settledMinor)} paid back so far)</>}.
-              </>
-            )}
-          </p>
-          {!c.writtenOff && c.settledMinor < c.amountMinor && (
-            <div className="flex flex-wrap items-end gap-2">
-              <Field label="Claim amount (₹)">
-                <Input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" className="w-32" />
-              </Field>
-              <Button size="sm" variant="secondary" disabled={pending} onClick={() => run(() => setReimbursable(txnId, people.find((p) => p.name === c.person)?.id ?? personId, amount))}>
-                Update
-              </Button>
-            </div>
-          )}
-          <div className="flex flex-wrap gap-2">
-            {c.settledMinor === 0 && (
-              <Button size="sm" variant="ghost" disabled={pending} onClick={() => run(() => setReimbursable(txnId, null))}>
-                Not reimbursable
-              </Button>
-            )}
-            {c.settledMinor < c.amountMinor && (
-              <Button size="sm" variant="ghost" disabled={pending} onClick={() => run(() => writeOffClaim(c.itemId, c.writtenOff))}>
-                {c.writtenOff ? "Undo write-off" : "Write off the rest"}
-              </Button>
+      <div className="flex items-center justify-between gap-2">
+        <CardTitle className="mb-0">Split with friends</CardTitle>
+        {!editing && info.shareableMinor > 0 && (
+          <Button size="sm" variant="secondary" onClick={start}>
+            {info.claims.length ? "Edit split" : "Split"}
+          </Button>
+        )}
+      </div>
+      {!editing && info.claims.length === 0 && (
+        <p className="mt-1 text-sm text-muted">
+          {info.shareableMinor > 0
+            ? "Shared this, or paid for someone else? Add who owes you what, and only your share counts in your spending."
+            : "This is fully covered by the repayments below."}
+        </p>
+      )}
+
+      {!editing && info.claims.length > 0 && (
+        <ul className="mt-3 space-y-2 text-sm">
+          {info.claims.map((c) => (
+            <li key={c.itemId} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="min-w-0 flex-1">
+                <span className="font-medium">{c.person}</span>{" "}
+                {c.writtenOff ? (
+                  <>paid back {rupees(c.settledMinor)}; the rest was written off.</>
+                ) : c.settledMinor >= c.amountMinor ? (
+                  <>paid back all {rupees(c.amountMinor)}.</>
+                ) : (
+                  <>
+                    owes <span className="tabular font-medium">{rupees(c.amountMinor - c.settledMinor)}</span>
+                    {c.settledMinor > 0 && <> ({rupees(c.settledMinor)} paid back so far)</>}
+                  </>
+                )}
+              </span>
+              {c.settledMinor < c.amountMinor && (
+                <Button size="sm" variant="ghost" disabled={pending} onClick={() => run(() => writeOffClaim(c.itemId, c.writtenOff))}>
+                  {c.writtenOff ? "Undo write-off" : "Write off"}
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {editing && (
+        <div className="mt-3 space-y-2">
+          {rows.map((r, i) => {
+            const c = info.claims.find((x) => x.personId === r.personId);
+            return (
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <Select value={r.personId} onChange={(e) => set(i, { personId: e.target.value })} aria-label={`Friend ${i + 1}`} className="h-9 min-w-32 flex-1">
+                  {people
+                    .filter((p) => !taken(i).has(p.id))
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  <option value={NEW}>New person…</option>
+                </Select>
+                {r.personId === NEW && (
+                  <Input value={r.newName} onChange={(e) => set(i, { newName: e.target.value })} placeholder="Name" aria-label={`Friend ${i + 1} name`} className="h-9 w-32 flex-1" maxLength={40} />
+                )}
+                <Input value={r.amount} onChange={(e) => set(i, { amount: e.target.value })} inputMode="decimal" placeholder="₹" aria-label={`Friend ${i + 1} share`} className="h-9 w-24" />
+                {!(c && c.settledMinor > 0) && (
+                  <button type="button" onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))} className="rounded-lg p-1.5 text-muted hover:text-debit" aria-label={`Remove friend ${i + 1}`}>
+                    <Trash2 className="size-4" aria-hidden />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            <button type="button" className="inline-flex items-center gap-1 text-accent" onClick={() => setRows((rs) => [...rs, blank()])}>
+              <Plus className="size-4" aria-hidden /> Add friend
+            </button>
+            {rows.length > 0 && (
+              <button type="button" className="text-accent" onClick={splitEqually}>
+                Split equally with me
+              </button>
             )}
           </div>
-        </div>
-      ) : claimable <= 0 ? (
-        <p className="text-sm text-muted">This is fully covered by the repayments below.</p>
-      ) : (
-        <div className="flex flex-wrap items-end gap-2">
-          <Field label="Reimbursable by">
-            <Select value={personId} onChange={(e) => setPersonId(e.target.value)}>
-              {people.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Amount (₹)">
-            <Input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" className="w-32" />
-          </Field>
-          <Button size="sm" disabled={pending} onClick={() => run(() => setReimbursable(txnId, personId, amount))}>
-            Add to claims
-          </Button>
+          <p className="text-sm">
+            Your share:{" "}
+            <span className={cn("tabular font-semibold", mine < 0 && "text-debit")}>{mine < 0 ? `${rupees(-mine)} too much` : rupees(mine)}</span>{" "}
+            <span className="text-muted">of {rupees(info.amountMinor)}</span>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={pending || mine < 0} onClick={save}>
+              Save split
+            </Button>
+            {info.claims.length > 0 && !anyPaid && (
+              <Button size="sm" variant="ghost" disabled={pending} onClick={() => run(async () => { const r = await saveShares(txnId, []); if (r.ok) setEditing(false); return r; })}>
+                Remove split
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" disabled={pending} onClick={() => setEditing(false)}>
+              Cancel
+            </Button>
+          </div>
         </div>
       )}
 
@@ -136,10 +197,10 @@ export function ExpensePanel({ txnId, people, info }: { txnId: string; people: {
           </ul>
         </div>
       )}
-      {(info.links.length > 0 || c) && (
+      {!editing && (info.links.length > 0 || info.claims.length > 0) && (
         <p className="mt-3 text-sm">
-          Your net cost: <span className="tabular font-semibold">{rupees(Math.max(0, info.netMinor))}</span>{" "}
-          <span className="text-muted">of {rupees(info.amountMinor)}</span>
+          Your share: <span className="tabular font-semibold">{rupees(Math.max(0, info.netMinor))}</span>{" "}
+          <span className="text-muted">of {rupees(info.amountMinor)} counts as your spending</span>
         </p>
       )}
       <div className="mt-2">{note}</div>

@@ -62,41 +62,89 @@ async function claimFor(db: DB, userId: string, personId: string) {
 }
 
 /** Already claimed or linked away; what's left of an expense to claim or link. */
-async function expenseRemaining(db: DB, userId: string, expenseId: string, ignoreItemId?: string) {
+async function expenseRemaining(db: DB, userId: string, expenseId: string, ignoreItemIds: string[] = []) {
   const t = await ownTxn(db, userId, expenseId);
   const [l] = await db
     .select({ total: sql<string>`coalesce(sum(${friendRepaymentLinks.amountMinor}), 0)` })
     .from(friendRepaymentLinks)
     .where(and(eq(friendRepaymentLinks.userId, userId), eq(friendRepaymentLinks.expenseTransactionId, expenseId)));
   const items = await db.select().from(claimItems).where(and(eq(claimItems.userId, userId), eq(claimItems.transactionId, expenseId)));
-  const claimed = items.filter((i) => i.id !== ignoreItemId).reduce((s, i) => s + (i.writtenOffAt ? i.settledMinor : i.amountMinor), 0);
+  const claimed = items.filter((i) => !ignoreItemIds.includes(i.id)).reduce((s, i) => s + (i.writtenOffAt ? i.settledMinor : i.amountMinor), 0);
   return { txn: t, remaining: t.amountMinor - Number(l.total) - claimed };
+}
+
+/** Claim items on one expense, with whose they are. An expense can be shared by several people. */
+async function itemsOn(db: DB, userId: string, txnId: string) {
+  return db
+    .select({ item: claimItems, personId: claims.personId, person: people.name })
+    .from(claimItems)
+    .innerJoin(claims, eq(claims.id, claimItems.claimId))
+    .innerJoin(people, eq(people.id, claims.personId))
+    .where(and(eq(claimItems.userId, userId), eq(claimItems.transactionId, txnId)))
+    .orderBy(asc(claimItems.createdAt), asc(people.name));
 }
 
 /** FR-REI-1. Amount defaults to whatever of the expense isn't already linked or claimed. */
 export async function markReimbursable(db: DB, userId: string, txnId: string, personId: string, amountMinor?: number) {
-  const [existing] = await db.select().from(claimItems).where(and(eq(claimItems.userId, userId), eq(claimItems.transactionId, txnId)));
-  const { txn, remaining } = await expenseRemaining(db, userId, txnId, existing?.id);
+  const existing = (await itemsOn(db, userId, txnId)).find((r) => r.personId === personId)?.item;
+  const { txn, remaining } = await expenseRemaining(db, userId, txnId, existing ? [existing.id] : []);
   if (txn.direction !== "debit") throw new ClaimError("Only money you spent can be claimed back");
   const amount = amountMinor ?? remaining;
   if (amount <= 0 || amount > remaining) throw new ClaimError(`You can claim up to ${rupees(remaining)} of this`);
   const claim = await claimFor(db, userId, personId);
   if (existing) {
     if (existing.settledMinor > amount) throw new ClaimError(`${rupees(existing.settledMinor)} of this is already paid back`);
-    if (existing.settledMinor > 0 && existing.claimId !== claim.id) throw new ClaimError("Part of this is already paid back by someone else");
-    await db.update(claimItems).set({ claimId: claim.id, amountMinor: amount, writtenOffAt: null, updatedAt: new Date() }).where(eq(claimItems.id, existing.id));
+    await db.update(claimItems).set({ amountMinor: amount, writtenOffAt: null, updatedAt: new Date() }).where(eq(claimItems.id, existing.id));
   } else {
     await db.insert(claimItems).values({ userId, claimId: claim.id, transactionId: txnId, amountMinor: amount });
   }
   await audit(db, userId, txnId, "marked_reimbursable", { personId, amountMinor: amount });
 }
 
-export async function unmarkReimbursable(db: DB, userId: string, txnId: string) {
-  const [item] = await db.select().from(claimItems).where(and(eq(claimItems.userId, userId), eq(claimItems.transactionId, txnId)));
-  if (!item) return;
-  if (item.settledMinor > 0) throw new ClaimError("Part of this is already paid back; undo that settlement first, or write the rest off");
-  await db.delete(claimItems).where(eq(claimItems.id, item.id));
-  await audit(db, userId, txnId, "unmarked_reimbursable", null);
+/** Takes the expense off everyone's claims (or only one person's). Paid-back shares stay. */
+export async function unmarkReimbursable(db: DB, userId: string, txnId: string, personId?: string) {
+  const rows = (await itemsOn(db, userId, txnId)).filter((r) => !personId || r.personId === personId);
+  if (rows.length === 0) return;
+  if (rows.some((r) => r.item.settledMinor > 0)) throw new ClaimError("Part of this is already paid back; undo that settlement first, or write the rest off");
+  await db.delete(claimItems).where(inArray(claimItems.id, rows.map((r) => r.item.id)));
+  await audit(db, userId, txnId, "unmarked_reimbursable", personId ? { personId } : null);
+}
+
+/* ── Split with friends ───────────────────────────────────────────────── */
+
+export type Share = { personId: string; amountMinor: number };
+
+/**
+ * Sets who shared an expense and what each of them owes you. Their shares go on their claims,
+ * so only your share counts as spending (net) until a share is written off. Replaces the
+ * expense's current shares; a share someone already paid back can't drop below what they paid.
+ */
+export async function setShares(db: DB, userId: string, txnId: string, shares: Share[]) {
+  const clean = shares.filter((s) => s.amountMinor > 0);
+  if (new Set(clean.map((s) => s.personId)).size !== clean.length) throw new ClaimError("Each person can appear only once");
+  const ppl = await listPeople(db, userId);
+  for (const s of clean) if (!ppl.some((p) => p.id === s.personId)) throw new ClaimError("Person not found");
+  const current = await itemsOn(db, userId, txnId);
+  const { txn, remaining } = await expenseRemaining(db, userId, txnId, current.map((r) => r.item.id));
+  if (txn.direction !== "debit") throw new ClaimError("Only money you spent can be split");
+  const total = clean.reduce((s, x) => s + x.amountMinor, 0);
+  if (total > remaining) throw new ClaimError(`Friends' shares add up to ${rupees(total)}, but only ${rupees(remaining)} of this is left to share`);
+  for (const r of current) {
+    const next = clean.find((s) => s.personId === r.personId);
+    if (r.item.settledMinor > (next?.amountMinor ?? 0)) throw new ClaimError(`${r.person} already paid back ${rupees(r.item.settledMinor)} of this`);
+  }
+  const claimIds = new Map<string, string>();
+  for (const s of clean) claimIds.set(s.personId, (await claimFor(db, userId, s.personId)).id);
+  await db.transaction(async (tx) => {
+    for (const r of current) {
+      const next = clean.find((s) => s.personId === r.personId);
+      if (!next) await tx.delete(claimItems).where(eq(claimItems.id, r.item.id));
+      else if (next.amountMinor !== r.item.amountMinor) await tx.update(claimItems).set({ amountMinor: next.amountMinor, writtenOffAt: null, updatedAt: new Date() }).where(eq(claimItems.id, r.item.id));
+    }
+    const fresh = clean.filter((s) => !current.some((r) => r.personId === s.personId));
+    if (fresh.length) await tx.insert(claimItems).values(fresh.map((s) => ({ userId, claimId: claimIds.get(s.personId)!, transactionId: txnId, amountMinor: s.amountMinor })));
+  });
+  await audit(db, userId, txnId, clean.length ? "shared" : "unshared", { shares: clean });
 }
 
 /** FR-REI-7: the unpaid remainder becomes ordinary spending. */
@@ -355,20 +403,17 @@ export async function expenseNet(db: DB, userId: string, expenseId: string) {
     .leftJoin(categories, eq(categories.id, transactions.categoryId))
     .where(and(eq(friendRepaymentLinks.userId, userId), eq(friendRepaymentLinks.expenseTransactionId, expenseId)))
     .orderBy(asc(transactions.occurredAt));
-  const [item] = await db
-    .select({ item: claimItems, person: people.name })
-    .from(claimItems)
-    .innerJoin(claims, eq(claims.id, claimItems.claimId))
-    .innerJoin(people, eq(people.id, claims.personId))
-    .where(and(eq(claimItems.userId, userId), eq(claimItems.transactionId, expenseId)));
+  const items = await itemsOn(db, userId, expenseId);
   const t = await ownTxn(db, userId, expenseId);
   const linked = links.reduce((s, r) => s + r.l.amountMinor, 0);
-  const claimed = item ? (item.item.writtenOffAt ? item.item.settledMinor : item.item.amountMinor) : 0;
+  const claimed = items.reduce((s, r) => s + (r.item.writtenOffAt ? r.item.settledMinor : r.item.amountMinor), 0);
   return {
     links: links.map((r) => ({ linkId: r.l.id, creditId: r.credit.id, date: r.credit.txnDate, title: r.credit.counterpartyRaw ?? "Credit", kind: r.cat === SYSTEM.REFUND ? "Refund" : "Repayment", amountMinor: r.l.amountMinor })),
-    claim: item ? { itemId: item.item.id, person: item.person, amountMinor: item.item.amountMinor, settledMinor: item.item.settledMinor, writtenOff: Boolean(item.item.writtenOffAt) } : null,
+    claims: items.map((r) => ({ itemId: r.item.id, personId: r.personId, person: r.person, amountMinor: r.item.amountMinor, settledMinor: r.item.settledMinor, writtenOff: Boolean(r.item.writtenOffAt) })),
+    /** What you paid for yourself: the expense minus repayments, refunds and others' shares. */
     netMinor: t.amountMinor - linked - claimed,
-    remainingMinor: t.amountMinor - linked - claimed,
+    /** What's left that could still go on someone's claim (others' current shares included). */
+    shareableMinor: t.amountMinor - linked,
   };
 }
 
@@ -458,10 +503,23 @@ export async function rowFlags(db: DB, userId: string, ids: string[]): Promise<R
   ]);
   return {
     linkable: linkable.map((r) => r.id),
-    reimbursable: Object.fromEntries(items.filter((i) => !i.writtenOff || i.settled > 0).map((i) => [i.txnId, i.settled >= i.amount ? `${i.name} paid` : i.name])),
+    reimbursable: claimLabels(items.filter((i) => !i.writtenOff || i.settled > 0)),
     split: splits.map((s) => s.id),
     covered: Object.fromEntries(links.map((l) => [l.id, Number(l.total)])),
   };
+}
+
+/** Row chip: "Mom", "Mom paid", or "Split · Arun, Ravi" when several people share it. */
+function claimLabels(items: { txnId: string; name: string; amount: number; settled: number }[]) {
+  const by = new Map<string, typeof items>();
+  for (const i of items) by.set(i.txnId, [...(by.get(i.txnId) ?? []), i]);
+  return Object.fromEntries(
+    [...by].map(([id, is]) => {
+      const paid = is.every((i) => i.settled >= i.amount);
+      if (is.length === 1) return [id, paid ? `${is[0].name} paid` : is[0].name];
+      return [id, `Split · ${is.map((i) => i.name).sort().join(", ")}${paid ? " · paid" : ""}`];
+    }),
+  );
 }
 
 /* ── Analytics adjustments (net basis) ────────────────────────────────── */

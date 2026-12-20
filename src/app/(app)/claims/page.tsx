@@ -45,7 +45,7 @@ export default async function ClaimsPage() {
     <>
       <PageHeader title="Claims" />
       <p className="mb-4 text-sm text-muted">
-        Spends someone will pay you back for. Mark a spend as reimbursable from its page, or swipe it left on a phone. When the money arrives, open that credit and choose
+        Spends someone will pay you back for. Mark a spend as reimbursable or split it with friends from its page, or swipe it left on a phone. When the money arrives, open that credit and choose
         &ldquo;Settles a claim&rdquo;.
       </p>
 

@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { formatPaise, parseRupeesToPaise } from "@/lib/money";
+import { equalShares, formatPaise, parseRupeesToPaise } from "@/lib/money";
 import { parseDdMmYy } from "@/lib/dates";
 
 describe("money", () => {
+  it("splits a bill equally, keeping odd paise with you", () => {
+    expect(equalShares(100000, 3)).toEqual({ eachPaise: 25000, minePaise: 25000 });
+    expect(equalShares(100001, 2)).toEqual({ eachPaise: 33333, minePaise: 33335 });
+    expect(equalShares(5000, 0)).toEqual({ eachPaise: 0, minePaise: 5000 });
+  });
   it("parses without floats", () => {
     expect(parseRupeesToPaise("1,23,456.78")).toBe(12345678);
     expect(parseRupeesToPaise("0.1")).toBe(10);
