@@ -53,7 +53,7 @@ export default async function AttentionPage() {
                   <p className="flex-1 text-sm">
                     You put <strong>{s.counterparty}</strong> in <strong>{s.categoryName}</strong> {s.times} times. Always do that?
                   </p>
-                  <ActionButton action={acceptSuggestion.bind(null, s.counterparty, s.categoryId)} label="Create rule" variant="primary" render={() => "Rule created"} />
+                  <ActionButton action={acceptSuggestion.bind(null, s.counterparty, s.categoryId)} label="Create rule" variant="primary" />
                 </li>
               ))}
             </ul>
@@ -64,14 +64,7 @@ export default async function AttentionPage() {
           <Card id="emails">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <CardTitle className="mb-0">Emails we couldn't read ({failed.length})</CardTitle>
-              <ActionButton
-                action={reparse}
-                label="Re-parse all"
-                render={(r) => {
-                  const o = r as { retried: number; parsed: number };
-                  return `${o.parsed} of ${o.retried} parsed`;
-                }}
-              />
+              <ActionButton action={reparse} label="Re-parse all" />
             </div>
             <p className="mb-3 text-sm text-muted">
               Fix the cause (account digits, or a template in{" "}
