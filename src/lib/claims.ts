@@ -177,6 +177,8 @@ export type PersonClaims = {
   closed: ClaimLine[];
   owedMinor: number;
   unallocatedMinor: number;
+  /** Payer names/UPI IDs learned as theirs. */
+  payers: string[];
 };
 
 export async function claimsOverview(db: DB, userId: string): Promise<PersonClaims[]> {
@@ -219,6 +221,7 @@ export async function claimsOverview(db: DB, userId: string): Promise<PersonClai
       closed: lines.filter((l) => l.outstandingMinor === 0).reverse(),
       owedMinor: open.reduce((s, l) => s + l.outstandingMinor, 0),
       unallocatedMinor: Number(excess.find((e) => claim && e.claimId === claim.id)?.total ?? 0),
+      payers: p.payerKeys,
     };
   });
 }
@@ -292,7 +295,14 @@ export async function creditUse(db: DB, userId: string, creditId: string): Promi
  * Settle a person's open items with a credit. Without `manual`, oldest first. Whatever isn't
  * allocated stays as an unallocated row for that person. Runs in one DB transaction.
  */
-export async function settleWithCredit(db: DB, userId: string, creditId: string, personId: string, manual?: { itemId: string; amountMinor: number }[]) {
+export async function settleWithCredit(
+  db: DB,
+  userId: string,
+  creditId: string,
+  personId: string,
+  manual?: { itemId: string; amountMinor: number }[],
+  opts: { auto?: boolean } = {},
+) {
   const credit = await ownTxn(db, userId, creditId);
   if (credit.direction !== "credit") throw new ClaimError("Only money you received can settle a claim");
   if ((await creditUse(db, userId, creditId)).kind !== "none") throw new ClaimError("This credit is already used; undo that first");
@@ -334,8 +344,74 @@ export async function settleWithCredit(db: DB, userId: string, creditId: string,
       .set({ categoryId: reimbursed, categorySource: "manual", updatedAt: new Date() })
       .where(eq(transactions.id, creditId));
   });
-  await audit(db, userId, creditId, "claim_settled", { personId, allocations, excessMinor });
+  await rememberPayer(db, userId, personId, credit.counterpartyRaw);
+  await audit(db, userId, creditId, "claim_settled", { personId, allocations, excessMinor, auto: opts.auto ?? false });
   return { allocations, excessMinor };
+}
+
+/* ── Recognizing a friend's payback ───────────────────────────────────── */
+/*
+ * No ID per friend is needed. A credit's payer (name or UPI ID from the alert) is matched to a
+ * person by payer keys learned from earlier settlements, or else by name: "Arun" matches
+ * "ARUN KUMAR S", and a bank-truncated "LAKSHMI NAI" matches "Lakshmi Nair".
+ */
+
+/** After you settle with someone's credit, remember that payer as theirs (and nobody else's). */
+async function rememberPayer(db: DB, userId: string, personId: string, payer: string | null) {
+  const key = payer ? normalizeCounterparty(payer) : "";
+  if (!key) return;
+  await db
+    .update(people)
+    .set({ payerKeys: sql`array_remove(${people.payerKeys}, ${key})`, updatedAt: new Date() })
+    .where(and(eq(people.userId, userId), sql`${key} = any(${people.payerKeys})`, sql`${people.id} <> ${personId}`));
+  await db
+    .update(people)
+    .set({ payerKeys: sql`array_append(${people.payerKeys}, ${key})`, updatedAt: new Date() })
+    .where(and(eq(people.id, personId), eq(people.userId, userId), sql`not (${key} = any(${people.payerKeys}))`));
+}
+
+/** Pure: does a normalized payer key look like this person's name? */
+export function nameMatchesPayer(personName: string, payerKey: string) {
+  const name = normalizeCounterparty(personName);
+  if (name.length < 3 || !payerKey) return false;
+  if (payerKey === name || payerKey.startsWith(`${name} `)) return true;
+  // Canara cuts payer names short: a long enough cut-off prefix of the full name counts.
+  return payerKey.length >= 6 && name.startsWith(payerKey);
+}
+
+/** The one person a payer belongs to: learned keys first, then a name match. Null when unsure. */
+export async function personForPayer(db: DB, userId: string, payer: string | null) {
+  const key = payer ? normalizeCounterparty(payer) : "";
+  if (!key) return null;
+  const ppl = await db.select().from(people).where(eq(people.userId, userId));
+  const learned = ppl.filter((p) => p.payerKeys.includes(key));
+  if (learned.length) return learned.length === 1 ? learned[0] : null;
+  const named = ppl.filter((p) => nameMatchesPayer(p.name, key));
+  return named.length === 1 ? named[0] : null;
+}
+
+/**
+ * A credit from someone who owes you: if it's exactly what one of their open shares comes to
+ * (oldest first), or everything they owe, settle it as a reimbursement on its own. Only plain
+ * credits (default category, not yet used) qualify, so rule-sorted money like a stipend is left alone.
+ */
+export async function autoSettleCredit(db: DB, userId: string, creditId: string) {
+  const credit = await ownTxn(db, userId, creditId);
+  if (credit.direction !== "credit" || credit.categorySource !== "default" || credit.transferGroupId) return null;
+  const person = await personForPayer(db, userId, credit.counterpartyRaw);
+  if (!person) return null;
+  const mine = (await claimsOverview(db, userId)).find((p) => p.personId === person.id);
+  if (!mine || mine.open.length === 0) return null;
+  const exact = mine.open.find((l) => l.outstandingMinor === credit.amountMinor);
+  const allocations = exact
+    ? [{ itemId: exact.itemId, amountMinor: exact.outstandingMinor }]
+    : mine.owedMinor === credit.amountMinor
+      ? mine.open.map((l) => ({ itemId: l.itemId, amountMinor: l.outstandingMinor }))
+      : null;
+  if (!allocations) return null;
+  if ((await creditUse(db, userId, creditId)).kind !== "none") return null;
+  await settleWithCredit(db, userId, creditId, person.id, allocations, { auto: true });
+  return { personId: person.id, personName: person.name, allocations };
 }
 
 /** Undo a settlement: the items reopen and the credit goes back to an ordinary credit. */

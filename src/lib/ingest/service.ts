@@ -17,7 +17,7 @@ import {
 import { SYSTEM } from "@/db/seed";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { evaluateRules, type RuleLike } from "@/lib/rules/engine";
-import { markReimbursable } from "@/lib/claims";
+import { autoSettleCredit, markReimbursable } from "@/lib/claims";
 import { BANK_SENDER, extractGmailConfirmation, parseMime } from "./mime";
 import { parseAlert, type ParsedTransaction } from "./parse";
 import { normalizeBody, normalizeCounterparty } from "./text";
@@ -317,6 +317,15 @@ export async function recordParsed(
       await markReimbursable(db, userId, txnId, outcome.reimbursablePersonId);
     } catch {
       // The person was removed since the rule was written; the transaction still stands.
+    }
+  }
+
+  // A friend paying back exactly their share settles it on its own.
+  if (p.direction === "credit" && !possibleDuplicate) {
+    try {
+      await autoSettleCredit(db, userId, txnId);
+    } catch {
+      // Leave it for the owner to settle by hand; the credit is already saved.
     }
   }
 

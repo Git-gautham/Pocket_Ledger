@@ -312,7 +312,12 @@ export type ResolutionUndo = {
   createdRuleId?: string | null;
 };
 
-export const people = pgTable("people", { ...owned, name: text("name").notNull() });
+export const people = pgTable("people", {
+  ...owned,
+  name: text("name").notNull(),
+  /** Payer names/UPI IDs (normalized) this person pays from, learned when you settle with their credit. */
+  payerKeys: text("payer_keys").array().notNull().default(sql`'{}'::text[]`),
+});
 
 export const claims = pgTable("claims", {
   ...owned,

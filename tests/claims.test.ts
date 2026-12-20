@@ -10,10 +10,12 @@ import {
   claimsOverview,
   ClaimError,
   creditUse,
+  autoSettleCredit,
   expenseNet,
   linkCredit,
   listPeople,
   markReimbursable,
+  nameMatchesPayer,
   rowFlags,
   saveSplits,
   setShares,
@@ -36,6 +38,14 @@ describe("claims (pure)", () => {
     ];
     expect(allocateOldestFirst(items, 60000)).toEqual({ allocations: [{ itemId: "a", amountMinor: 30000 }, { itemId: "b", amountMinor: 30000 }], excessMinor: 0 });
     expect(allocateOldestFirst(items, 120000).excessMinor).toBe(20000);
+  });
+
+  it("matches payer names to people, allowing bank truncation", () => {
+    expect(nameMatchesPayer("Arun", "ARUN KUMAR S")).toBe(true);
+    expect(nameMatchesPayer("Lakshmi Nair", "LAKSHMI NAI")).toBe(true);
+    expect(nameMatchesPayer("Arun", "ARUNA")).toBe(false);
+    expect(nameMatchesPayer("Lakshmi Nair", "LAK")).toBe(false);
+    expect(nameMatchesPayer("Al", "AL")).toBe(false);
   });
 
   it("writes a copyable summary", () => {
@@ -264,5 +274,37 @@ describe("claims, repayments and splits on PGlite", () => {
     expect((await rowFlags(db, userId, [dinner])).reimbursable[dinner]).toBe("Arun paid");
     const arunClaims = (await claimsOverview(db, userId)).find((p) => p.name === "Arun")!;
     expect(arunClaims.owedMinor).toBe(0);
+  });
+
+  it("a friend's payback that matches their share is settled on its own", async () => {
+    const [kiran] = await db.insert(people).values({ userId, name: "Kiran" }).returning();
+    const [neha] = await db.insert(people).values({ userId, name: "Neha" }).returning();
+    const movie = await add("2026-10-05", "debit", 900, "Food with Friends", "PVR CINEMAS", 19);
+    await setShares(db, userId, movie, [
+      { personId: kiran.id, amountMinor: 30000 },
+      { personId: neha.id, amountMinor: 30000 },
+    ]);
+
+    // Wrong amount from Kiran: left alone. Exact share by name: settled as a reimbursement.
+    const odd = await add("2026-10-06", "credit", 250, "Family & Friends", "KIRAN RAJ");
+    expect(await autoSettleCredit(db, userId, odd)).toBeNull();
+    const kiranBack = await add("2026-10-06", "credit", 300, "Family & Friends", "KIRAN RAJ", 14);
+    expect((await autoSettleCredit(db, userId, kiranBack))?.personName).toBe("Kiran");
+    const [k] = await db.select().from(transactions).where(eq(transactions.id, kiranBack));
+    expect(k.categoryId).toBe(cat["Reimbursement Received"].id);
+    expect((await expenseNet(db, userId, movie)).claims.find((c) => c.person === "Kiran")?.settledMinor).toBe(30000);
+
+    // Neha pays from a UPI ID the app doesn't know: settle by hand once, then it's learned.
+    const fromVpa = await add("2026-10-07", "credit", 100, "Family & Friends", "neha99@okaxis");
+    expect(await autoSettleCredit(db, userId, fromVpa)).toBeNull();
+    await settleWithCredit(db, userId, fromVpa, neha.id);
+    expect((await claimsOverview(db, userId)).find((p) => p.name === "Neha")?.payers).toEqual(["NEHA99@OKAXIS"]);
+    const rest = await add("2026-10-08", "credit", 200, "Family & Friends", "neha99@okaxis");
+    expect((await autoSettleCredit(db, userId, rest))?.personName).toBe("Neha");
+    expect((await claimsOverview(db, userId)).find((p) => p.name === "Neha")?.owedMinor).toBe(0);
+
+    // Nothing left to settle: a later credit stays an ordinary credit.
+    const gift = await add("2026-10-09", "credit", 200, "Family & Friends", "neha99@okaxis");
+    expect(await autoSettleCredit(db, userId, gift)).toBeNull();
   });
 });
