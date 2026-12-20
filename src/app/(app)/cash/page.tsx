@@ -64,7 +64,7 @@ export default async function CashPage() {
 
       <h2 className="mb-2 mt-6 font-semibold">Recent cash activity</h2>
       {recent.rows.length === 0 ? (
-        <EmptyState title="No cash entries yet">Use the + Cash button to log a spend in a few taps. It works offline too.</EmptyState>
+        <EmptyState title="No cash entries yet">Use the + Add button to log a spend in a few taps. It works offline too.</EmptyState>
       ) : (
         <TxnList rows={recent.rows} categories={cats} />
       )}

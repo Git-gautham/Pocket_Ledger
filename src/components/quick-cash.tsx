@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 export type QuickCategory = { id: string; name: string; type: "expense" | "income" | "investment" | "transfer"; color: string | null; isSystem: boolean };
 
 const HIDDEN_ON_CASH = new Set(["Uncategorized", "Cash Withdrawal", "Own-account Transfer", "Cash: Unaccounted"]);
+const HIDDEN_ON_BANK = new Set(["Uncategorized", "Cash Withdrawal", "Cash: Unaccounted"]);
 const CHIP_COUNT = 8;
 
 function localDateTimeValue(d: Date) {
@@ -18,8 +19,10 @@ function localDateTimeValue(d: Date) {
 }
 
 /**
- * "+ Cash" quick entry (FR-CSH-3). Amount on a big keypad, then one tap on a category chip and one on
+ * "+" quick entry (FR-CSH-3). Amount on a big keypad, then one tap on a category chip and one on
  * Save. Entries go to the IndexedDB outbox first, so this works the same offline.
+ * Cash entries go to the Cash Wallet; bank entries go to the bank account and are matched to their
+ * alert or statement line when it arrives, so they are never counted twice.
  */
 export function QuickCash({
   open,
@@ -39,6 +42,7 @@ export function QuickCash({
   const router = useRouter();
   const [amount, setAmount] = useState("");
   const [direction, setDirection] = useState<"debit" | "credit">("debit");
+  const [account, setAccount] = useState<"cash" | "bank">("cash");
   const [categoryId, setCategoryId] = useState<string | null>(null);
   const [note, setNote] = useState("");
   const [showNote, setShowNote] = useState(false);
@@ -57,19 +61,20 @@ export function QuickCash({
   useEffect(() => {
     if (!open) return;
     pending()
-      .then((list) => setPendingSpent(list.reduce((s, e) => s + (e.direction === "debit" ? e.amountMinor : -e.amountMinor), 0)))
+      .then((list) => setPendingSpent(list.filter((e) => (e.account ?? "cash") === "cash").reduce((s, e) => s + (e.direction === "debit" ? e.amountMinor : -e.amountMinor), 0)))
       .catch(() => setPendingSpent(0));
   }, [open]);
 
   const chips = useMemo(() => {
-    const wanted = categories.filter((c) => !c.isSystem || !HIDDEN_ON_CASH.has(c.name)).filter((c) => (direction === "debit" ? c.type === "expense" : c.type === "income"));
+    const hidden = account === "bank" ? HIDDEN_ON_BANK : HIDDEN_ON_CASH;
+    const wanted = categories.filter((c) => !c.isSystem || !hidden.has(c.name)).filter((c) => (direction === "debit" ? c.type === "expense" : c.type === "income"));
     const rank = new Map(order.map((id, i) => [id, i]));
     return [...wanted].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999));
-  }, [categories, order, direction]);
+  }, [categories, order, direction, account]);
 
   const amountMinor = tryParsePaise(amount || "0");
   const available = balanceMinor - pendingSpent;
-  const goesNegative = direction === "debit" && amountMinor != null && amountMinor > available;
+  const goesNegative = account === "cash" && direction === "debit" && amountMinor != null && amountMinor > available;
 
   const press = useCallback(
     (k: string) => {
@@ -92,13 +97,14 @@ export function QuickCash({
       const at = when ? new Date(when) : new Date();
       await enqueue({
         clientId: crypto.randomUUID(),
+        account,
         direction,
         amountMinor,
         categoryId,
         note: note.trim() || null,
         occurredAt: at.toISOString(),
       });
-      const label = `${direction === "debit" ? "Spent" : "Received"} ${formatPaise(amountMinor)}`;
+      const label = `${direction === "debit" ? "Spent" : "Received"} ${formatPaise(amountMinor)}${account === "bank" ? " (bank)" : ""}`;
       reset();
       onClose();
       const out = await flush();
@@ -138,7 +144,7 @@ export function QuickCash({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Add cash entry"
+        aria-label={account === "bank" ? "Add bank entry" : "Add cash entry"}
         className="max-h-[100dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-border bg-surface p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-xl sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -169,7 +175,30 @@ export function QuickCash({
           </button>
         </div>
 
-        <p className="text-center text-xs text-muted">Cash in hand {formatPaise(available)}</p>
+        <div role="radiogroup" aria-label="Account" className="mx-auto mb-2 flex w-fit rounded-xl bg-surface-2 p-1 text-sm">
+          {(
+            [
+              ["cash", "Cash"],
+              ["bank", "Bank"],
+            ] as const
+          ).map(([a, label]) => (
+            <button
+              key={a}
+              role="radio"
+              aria-checked={account === a}
+              onClick={() => {
+                setAccount(a);
+                setCategoryId(null);
+              }}
+              className={cn("rounded-lg px-4 py-1", account === a ? "bg-surface font-medium shadow-sm" : "text-muted")}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="text-center text-xs text-muted">
+          {account === "cash" ? `Cash in hand ${formatPaise(available)}` : "When the bank alert or statement arrives, it's matched to this entry, not added again."}
+        </p>
         <p
           className={cn("tabular my-1 text-center text-5xl font-semibold tracking-tight", direction === "debit" ? "text-debit" : "text-credit")}
           aria-live="polite"
