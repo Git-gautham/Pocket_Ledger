@@ -171,7 +171,7 @@ export default async function TxnDetail({ params }: { params: Promise<{ id: stri
             <ExpensePanel
               txnId={t.id}
               people={ppl.map((p) => ({ id: p.id, name: p.name }))}
-              info={{ amountMinor: t.amountMinor, netMinor: net.netMinor, claim: net.claim, links: net.links }}
+              info={{ amountMinor: t.amountMinor, netMinor: net.netMinor, shareableMinor: net.shareableMinor, claims: net.claims, links: net.links }}
             />
           )}
           {moneyKind === "debit" && (

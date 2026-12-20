@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { createDb, type DB } from "@/db";
 import { runMigrations } from "@/db/migrate";
 import { ensureUserSeeded } from "@/db/seed";
-import { accounts, categories, transactions } from "@/db/schema";
+import { accounts, categories, people, transactions } from "@/db/schema";
 import {
   allocateOldestFirst,
   claimSummaryText,
@@ -16,6 +16,7 @@ import {
   markReimbursable,
   rowFlags,
   saveSplits,
+  setShares,
   settleWithCredit,
   undoSettlement,
   unlinkCredit,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/claims";
 import { categorySpend, monthOf, monthTotals } from "@/lib/insights";
 import { listTransactions } from "@/lib/queries";
+import { equalShares } from "@/lib/money";
 
 describe("claims (pure)", () => {
   it("allocates oldest first and reports the excess", () => {
@@ -213,5 +215,54 @@ describe("claims, repayments and splits on PGlite", () => {
     // Removing the split restores the single category.
     await saveSplits(db, userId, bill, []);
     expect((await categorySpend(db, userId, m.start, m.end)).find((c) => c.name === "Health")?.amountMinor ?? 0).toBe(healthBefore);
+  });
+
+  it("split with friends: only your share counts as spending", async () => {
+    const nov = monthOf("2026-11");
+    const spent = async () => (await categorySpend(db, userId, nov.start, nov.end)).find((c) => c.name === "Food with Friends")?.amountMinor ?? 0;
+    const [arun] = await db.insert(people).values({ userId, name: "Arun" }).returning();
+    const [ravi] = await db.insert(people).values({ userId, name: "Ravi" }).returning();
+    const dinner = await add("2026-11-20", "debit", 1200, "Food with Friends", "TRUFFLES", 21);
+
+    const { eachPaise, minePaise } = equalShares(120000, 2);
+    expect([eachPaise, minePaise]).toEqual([40000, 40000]);
+    await setShares(db, userId, dinner, [
+      { personId: arun.id, amountMinor: eachPaise },
+      { personId: ravi.id, amountMinor: eachPaise },
+    ]);
+    expect(await spent()).toBe(40000);
+    expect((await categorySpend(db, userId, nov.start, nov.end, "gross")).find((c) => c.name === "Food with Friends")?.amountMinor).toBe(120000);
+    const net = await expenseNet(db, userId, dinner);
+    expect(net.netMinor).toBe(40000);
+    expect(net.claims.map((c) => c.person)).toEqual(["Arun", "Ravi"]);
+    expect((await rowFlags(db, userId, [dinner])).reimbursable[dinner]).toBe("Split · Arun, Ravi");
+
+    // Friends' shares can't exceed the bill, and a person appears once.
+    await expect(setShares(db, userId, dinner, [{ personId: arun.id, amountMinor: 130000 }])).rejects.toThrow(/left to share/);
+    await expect(setShares(db, userId, dinner, [{ personId: arun.id, amountMinor: 100 }, { personId: arun.id, amountMinor: 100 }])).rejects.toThrow(/once/);
+
+    // Arun pays back: spending stays at your share. Ravi never does: writing his share off makes it yours.
+    const back = await add("2026-11-21", "credit", 400, "Family & Friends", "ARUN");
+    await settleWithCredit(db, userId, back, arun.id);
+    expect(await spent()).toBe(40000);
+    expect((await rowFlags(db, userId, [dinner])).reimbursable[dinner]).toBe("Split · Arun, Ravi");
+    await expect(setShares(db, userId, dinner, [{ personId: ravi.id, amountMinor: 40000 }])).rejects.toThrow(/Arun already paid back/);
+    const ravisItem = (await expenseNet(db, userId, dinner)).claims.find((c) => c.person === "Ravi")!;
+    await writeOffItem(db, userId, ravisItem.itemId);
+    expect(await spent()).toBe(80000);
+    await writeOffItem(db, userId, ravisItem.itemId, true);
+
+    // Editing the split: Ravi's share changes, a new friend joins; removing an unpaid share works.
+    await setShares(db, userId, dinner, [
+      { personId: arun.id, amountMinor: 40000 },
+      { personId: ravi.id, amountMinor: 30000 },
+      { personId: mom, amountMinor: 10000 },
+    ]);
+    expect(await spent()).toBe(40000);
+    await setShares(db, userId, dinner, [{ personId: arun.id, amountMinor: 40000 }]);
+    expect(await spent()).toBe(80000);
+    expect((await rowFlags(db, userId, [dinner])).reimbursable[dinner]).toBe("Arun paid");
+    const arunClaims = (await claimsOverview(db, userId)).find((p) => p.name === "Arun")!;
+    expect(arunClaims.owedMinor).toBe(0);
   });
 });

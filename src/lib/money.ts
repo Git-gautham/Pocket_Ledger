@@ -44,3 +44,10 @@ export function tryParsePaise(input: string): number | null {
     return null;
   }
 }
+
+/** Splitting a bill between you and `friends` others: each friend's equal share, and yours (you keep any odd paise). */
+export function equalShares(totalPaise: number, friends: number): { eachPaise: number; minePaise: number } {
+  if (friends <= 0) return { eachPaise: 0, minePaise: totalPaise };
+  const eachPaise = Math.floor(totalPaise / (friends + 1));
+  return { eachPaise, minePaise: totalPaise - eachPaise * friends };
+}

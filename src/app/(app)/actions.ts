@@ -40,6 +40,7 @@ import {
   listPeople,
   markReimbursable,
   saveSplits,
+  setShares,
   settleWithCredit,
   undoSettlement,
   unlinkCredit,
@@ -615,6 +616,38 @@ export async function setReimbursable(txnId: string, personId: string | null, am
     }
     await markReimbursable(db, user.id, txnId, person.id, minor);
     return `Added to ${person.name}'s claims`;
+  });
+}
+
+/**
+ * Split a spend with friends: each row is an existing person or a new name, and what they owe.
+ * Only your share then counts as spending; theirs waits on their claims until they pay you back.
+ */
+export async function saveShares(txnId: string, rows: { personId?: string; newName?: string; amount: string }[]): Promise<Result> {
+  const { db, user } = await requireUser();
+  uuid.parse(txnId);
+  return attempt(async () => {
+    const ppl = await listPeople(db, user.id);
+    const shares = [];
+    for (const r of rows.slice(0, 30)) {
+      const minor = r.amount.trim() ? tryParsePaise(r.amount) : 0;
+      if (minor === null) throw new ClaimError("Amounts must be like 100 or 100.50");
+      if (minor === 0) continue;
+      let personId = r.personId ? uuid.parse(r.personId) : null;
+      if (!personId) {
+        const name = (r.newName ?? "").trim().slice(0, 40);
+        if (!name) throw new ClaimError("Enter a name for each friend");
+        let p = ppl.find((x) => x.name.toLowerCase() === name.toLowerCase());
+        if (!p) {
+          [p] = await db.insert(people).values({ userId: user.id, name }).returning();
+          ppl.push(p);
+        }
+        personId = p.id;
+      }
+      shares.push({ personId, amountMinor: minor });
+    }
+    await setShares(db, user.id, txnId, shares);
+    return shares.length ? "Split saved: only your share counts as spending" : "Split removed";
   });
 }
 
